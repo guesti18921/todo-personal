@@ -1,6 +1,6 @@
 # TO-DO Personal: current capabilities
 
-Current Android baseline: **0.5.0**, versionCode **54**. This document describes the current application; version-specific release notes describe historical changes.
+Current Android baseline: **0.5.1**, versionCode **55**. This document describes the current application; version-specific release notes describe historical changes.
 
 The web app is https://todo.m1strell.com/ . The optional preview at https://todo.m1strell.com/mobile-preview/ uses the same interface and colour palette. Account-scoped local data belongs to the browser origin; a different URL path is not a separate account-storage boundary. Android packages the web interface with Capacitor and native extensions generated from locked dependencies.
 

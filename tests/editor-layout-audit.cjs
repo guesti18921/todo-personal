@@ -31,7 +31,27 @@ module.exports = async (browser, origin, { seed, cacheKey }) => {
   await page.evaluate(() => window.dispatchEvent(new Event('resize')));
   assert.equal(await page.locator('[data-search-toggle]').evaluate(el => document.activeElement === el), true);
   await page.setViewportSize({width: 390, height: 844});
-  await page.locator('[data-view="all"]').click(); await page.locator('.mn-add').click();
+  await page.locator('[data-view="all"]').click();
+  await page.locator('[data-list-toggle]').click();
+  const due = page.locator('[data-due-filter]');
+  const sort = page.locator('[data-list-sort]');
+  if (await page.evaluate(() => CSS.supports('(appearance: base-select) and selector(select::picker(select))'))) {
+   await due.focus();
+   await page.keyboard.press('Space');
+   assert.equal(await due.evaluate(el => el.matches(':open') && getComputedStyle(el).appearance === 'base-select'), true);
+   assert.ok(await due.locator('option:checked').evaluate(el => el.getBoundingClientRect().height >= 44));
+   await page.keyboard.press('ArrowDown');
+   await page.keyboard.press('Escape');
+   assert.equal(await due.inputValue(), 'all');
+   assert.equal(await due.evaluate(el => document.activeElement === el && !el.matches(':open')), true);
+   await sort.click();
+   await page.keyboard.press('ArrowDown');
+   await page.keyboard.press('Enter');
+   assert.equal(await sort.inputValue(), 'newest');
+   await sort.selectOption('oldest');
+  }
+  await page.locator('[data-list-toggle]').click();
+  await page.locator('.mn-add').click();
   assert.equal(await page.locator('#mn-editor-schedule-body').isVisible(), false);
   assert.ok(await page.locator('#mn-text').evaluate(el => el.getBoundingClientRect().height >= 140), 'phone writing area keeps its original height');
   await page.locator('#mn-text').fill('Текст останется после смены размера');
