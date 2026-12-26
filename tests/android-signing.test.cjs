@@ -5,7 +5,8 @@ const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const { execFileSync } = require('node:child_process');
-const { inputs, configure, verify } = require('../scripts/android-signing.cjs');
+const { inputs, configure } = require('../scripts/android-signing.cjs');
+const workflowText = () => fs.readFileSync(path.join(__dirname, '../.github/workflows/android-signed.yml'), 'utf8').replace(/\r\n/g, '\n');
 
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'todo-signing-test-'));
 after(() => fs.rmSync(temporary, { recursive: true, force: true }));
@@ -56,7 +57,8 @@ test('repeat builds use the exact same key and certificate without writing passw
     assert.deepEqual(fs.readFileSync(path.join(first.runner, 'todo-personal-release.p12')), bytes);
     const certificate = execFileSync('keytool', ['-exportcert', '-keystore', fixtureKey, '-alias', 'todo-personal', '-storepass:env', 'ANDROID_KEYSTORE_PASSWORD'], { env: testEnv, stdio: ['ignore', 'pipe', 'pipe'] });
     assert.equal(a, crypto.createHash('sha256').update(certificate).digest('hex'));
-    assert.equal(fs.statSync(path.join(first.runner, 'todo-personal-release.p12')).mode & 0o777, 0o600);
+    // Windows reports synthetic mode bits. POSIX permissions are checked on the Linux runner.
+    if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(first.runner, 'todo-personal-release.p12')).mode & 0o777, 0o600);
     const gradle = fs.readFileSync(first.gradle, 'utf8');
     assert.equal(gradle.includes(password), false);
     assert.equal(gradle.includes(first.env.ANDROID_KEYSTORE_BASE64), false);
@@ -74,7 +76,7 @@ test('wrong password removes the temporary key and never exposes secret contents
     assert.equal(fs.existsSync(path.join(f.runner, 'todo-personal-release.p12')), false);
     assert.equal(fs.readFileSync(f.gradle, 'utf8'), before);
 });
-test('APK verification rejects a different signer and unsigned APKs before upload', () => {
+test('APK verification rejects a different signer and unsigned APKs before upload', t => {
     const f = fixture(), expected = configure(f.root, f.env);
     const sdk = path.join(f.runner, 'sdk'), executable = path.join(sdk, 'build-tools/37.0.0/apksigner');
     fs.mkdirSync(path.dirname(executable), { recursive: true });
@@ -82,6 +84,16 @@ test('APK verification rejects a different signer and unsigned APKs before uploa
     fs.mkdirSync(apkFolder, { recursive: true }); fs.writeFileSync(path.join(apkFolder, 'app-release.apk'), 'test-only');
     const output = fingerprint => fs.writeFileSync(executable, '#!/usr/bin/env node\nif (process.argv.slice(2,5).join(" ") !== "verify --verbose --print-certs") process.exit(2);\nconsole.log("Signer #1 certificate SHA-256 digest: ' + fingerprint + '");\n', { mode: 0o700 });
     const env = { ...f.env, ANDROID_HOME: sdk };
+    // Windows cannot launch a Node fixture by its Unix shebang.
+    if (process.platform === 'win32') {
+        t.mock.method(require('node:child_process'), 'execFileSync', (file, args, options) => {
+            assert.equal(file, executable);
+            return execFileSync(process.execPath, [file, ...args], options);
+        });
+        delete require.cache[require.resolve('../scripts/android-signing.cjs')];
+        t.after(() => { delete require.cache[require.resolve('../scripts/android-signing.cjs')]; });
+    }
+    const { verify } = require('../scripts/android-signing.cjs');
     output('0'.repeat(64)); assert.throws(() => verify(f.root, env), /different certificate/);
     assert.equal(fs.existsSync(path.join(apkFolder, 'certificate-sha256.txt')), false);
     fs.writeFileSync(executable, '#!/usr/bin/env node\nprocess.exit(1);\n');
@@ -91,7 +103,7 @@ test('APK verification rejects a different signer and unsigned APKs before uploa
 });
 
 test('published workflow isolates secret access from pinned application build code', () => {
-    const workflow = fs.readFileSync(path.join(__dirname, '../.github/workflows/android-signed.yml'), 'utf8');
+    const workflow = workflowText();
     const [build, sign] = workflow.split('\n  sign:\n');
     assert.ok(sign, 'signing runs in a separate job');
     assert.match(build, /ref: [0-9a-f]{40}/);
@@ -104,7 +116,7 @@ test('published workflow isolates secret access from pinned application build co
 });
 
 test('isolated workflow signer keeps keys private, verifies the expected certificate and cleans failures', () => {
-    const workflow = fs.readFileSync(path.join(__dirname, '../.github/workflows/android-signed.yml'), 'utf8');
+    const workflow = workflowText();
     const script = workflow.split("          node <<'NODE'\n")[1].split('\n          NODE')[0].split('\n').map(line => line.replace(/^          /, '')).join('\n');
     const run = (mode) => {
         const f = fixture(), expected = configure(f.root, f.env);
@@ -112,7 +124,12 @@ test('isolated workflow signer keeps keys private, verifies the expected certifi
         fs.mkdirSync(path.dirname(executable), { recursive: true });
         fs.writeFileSync(executable, '#!/usr/bin/env node\nconst fs = require("node:fs"); const a = process.argv.slice(2); if (a[0] === "sign") { fs.copyFileSync(a.at(-1), a[a.indexOf("--out")+1]); } else { console.log("Signer #1 certificate SHA-256 digest: ' + (mode === 'mismatch' ? '0'.repeat(64) : expected) + '"); }\n', { mode: 0o700 });
         prepareUnsignedFixture(f, null, mode);
-        const scriptPath = path.join(f.root, 'isolated-sign.cjs'); fs.writeFileSync(scriptPath, fixtureScript(script, expected, mode));
+        const scriptPath = path.join(f.root, 'isolated-sign.cjs');
+        const fixtureSource = fixtureScript(script, expected, mode);
+        const windowsLauncher = `const run = require('node:child_process').execFileSync;
+          const execFileSync = (file, args, options) => file === ${JSON.stringify(executable)}
+            ? run(process.execPath, [file, ...args], options) : run(file, args, options);`;
+        fs.writeFileSync(scriptPath, process.platform === 'win32' ? fixtureSource.replace("const { execFileSync } = require('node:child_process');", windowsLauncher) : fixtureSource);
         const env = { ...f.env, ANDROID_HOME: sdk };
         if (mode === 'modern' || mode === 'modern-mismatch' || mode === 'source-stamp-only' || mode === 'modern-with-stamp' || mode === 'public-key-only') {
             const digest = mode === 'modern-mismatch' ? '0'.repeat(64) : expected;
@@ -151,7 +168,8 @@ test('isolated workflow signer keeps keys private, verifies the expected certifi
 test('real Android tools sign the reviewed APK twice and reject a wrong certificate or damaged APK', {
     skip: !process.env.TODO_SIGNING_TEST_SDK || !process.env.TODO_SIGNING_TEST_UNSIGNED_APK,
 }, () => {
-    const workflow = fs.readFileSync(path.join(__dirname, '../.github/workflows/android-signed.yml'), 'utf8');
+    const { verify } = require('../scripts/android-signing.cjs');
+    const workflow = workflowText();
     const script = workflow.split("          node <<'NODE'\n")[1].split('\n          NODE')[0].split('\n').map(line => line.replace(/^          /, '')).join('\n');
     const fingerprints = [];
     for (let attempt = 0; attempt < 2; attempt++) {

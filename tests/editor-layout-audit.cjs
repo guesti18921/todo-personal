@@ -7,6 +7,29 @@ module.exports = async (browser, origin, { seed, cacheKey }) => {
  try {
   await page.goto(origin); await page.locator('#todo-app:not([hidden])').waitFor();
   await page.addScriptTag({ url: origin + '/__audit-axe.js' });
+  for (const width of [320, 390, 768, 1023, 1024, 1280]) {
+   await page.setViewportSize({width, height: 768});
+   const layout = await page.evaluate(() => {
+    const nav = document.querySelector('.mn-nav').getBoundingClientRect();
+    const add = document.querySelector('.mn-add').getBoundingClientRect();
+    const main = document.querySelector('.mn-main').getBoundingClientRect();
+    return {overflow: document.documentElement.scrollWidth > innerWidth, visible: add.width >= 44 && add.height >= 44,
+     centered: Math.abs(add.left + add.width / 2 - innerWidth / 2) <= 1 && nav.bottom === innerHeight,
+     sidebar: nav.right <= main.left && nav.left === 0 && nav.width < innerWidth / 2};
+   });
+   assert.equal(layout.overflow, false, 'no overflow at ' + width);
+   assert.ok(layout.visible && (width < 1024 ? layout.centered : layout.sidebar), 'navigation at ' + width);
+  }
+  await page.setViewportSize({width: 390, height: 844});
+  await page.locator('[data-search-toggle]').click();
+  await page.locator('#mn-search').fill('Проверить');
+  await page.locator('#mn-search').evaluate(el => el.setSelectionRange(3, 3));
+  await page.setViewportSize({width: 390, height: 430});
+  assert.equal(await page.locator('#mn-search').evaluate(el => document.activeElement === el && el.selectionStart === 3), true);
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('#mn-search').isVisible(), false);
+  assert.equal(await page.locator('[data-search-toggle]').evaluate(el => document.activeElement === el), true);
+  await page.setViewportSize({width: 390, height: 844});
   await page.locator('[data-view="all"]').click(); await page.locator('.mn-add').click();
   assert.equal(await page.locator('#mn-editor-schedule-body').isVisible(), false);
   assert.ok(await page.locator('#mn-text').evaluate(el => el.getBoundingClientRect().height >= 140), 'phone writing area keeps its original height');
@@ -60,6 +83,28 @@ module.exports = async (browser, origin, { seed, cacheKey }) => {
   assert.notEqual(await page.locator('[data-toggle-reminders]').innerText(), before);
   const violations = await page.evaluate(async () => (await axe.run(document, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21aa'] } })).violations.map(v => ({ id: v.id, nodes: v.nodes.map(n => n.target) })));
   assert.deepEqual(violations, [], 'grouped settings remain accessible');
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.locator('[data-view="all"]').click();
+  await page.locator('[data-selection-toggle]').focus();
+  for (const next of ['[data-filter="all"]', '[data-filter="task"]', '[data-filter="note"]', '[data-filter="reminder"]', '[data-list-toggle]']) {
+   await page.keyboard.press('Tab');
+   assert.equal(await page.locator(next).evaluate(el => el === document.activeElement), true, next);
+  }
+  await page.keyboard.press('Tab');
+  const first = page.locator('[data-open]').first();
+  await page.waitForFunction(() => {
+   const card = document.querySelector('[data-open]');
+   return document.activeElement === card &&
+    card.getBoundingClientRect().bottom + 6 <= document.querySelector('.mn-nav').getBoundingClientRect().top;
+  }, null, { timeout: 3000 });
+  assert.ok(await first.evaluate(el => el.getBoundingClientRect().top >= 0));
+  await page.keyboard.press('Enter');
+  assert.ok(await page.locator('[data-back]').evaluate(el => el === document.activeElement));
+  await page.keyboard.press('Enter');
+  assert.ok(await first.evaluate(el => el === document.activeElement), 'return focus to the opened entry');
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  await page.locator('[data-view="settings"]').click();
+  assert.equal(await page.evaluate(() => window.scrollY), 0, 'a new section starts at its heading');
  } finally { await context.close(); }
  console.log('Responsive editor: original phone text area, keyboard caret, hidden-field save, reopened reminder, two columns/full-width, resize and persistent settings groups passed');
 };

@@ -1,6 +1,37 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 async function load(file,context={Date,Intl,Map,Set,String,Number,Boolean,JSON,URL,URLSearchParams}){const ctx=vm.createContext(context);async function read(name){const m=new vm.SourceTextModule(fs.readFileSync(name,'utf8'),{context:ctx});await m.link(spec=>read(require('node:path').resolve(require('node:path').dirname(name),spec)));return m;}const m=await read(file);await m.evaluate();return m.namespace;}
 
+test('daily progress handles local midnight, legacy Today tasks and explicitly excluded entries', async () => {
+ const {dayProgress} = await load('src/mobileNotebook.js');
+ const task = entry => ({type:'task', project:'today', entry});
+ const list = [
+  task({checked:true,completedAt:new Date(2026, 11, 25, 23, 59).toISOString()}),
+  task({checked:true,completedAt:new Date(2026, 11, 26, 0, 1).toISOString()}),
+  task({today:false}), task({date:'2026-12-27'}), task({}),
+  task({date:'2026-12-26', checked:true}), {type:'note',entry:{today:true}}
+ ];
+ assert.deepEqual({...dayProgress(list, '2026-12-26')}, {completed:2, total:3});
+ assert.deepEqual({...dayProgress(list, '2026-12-27')}, {completed:0, total:2});
+});
+
+test('Windows and LF builds produce identical password reset HTML and inline script policy', t => {
+ const path = require('node:path');
+ const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'todo-shell-'));
+ t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+ fs.mkdirSync(path.join(root, 'dist'));
+ const file = path.join(root, 'dist/reset-password.html');
+ const source = fs.readFileSync('dist/reset-password.html', 'utf8').replace(/\r\n/g, '\n');
+ const build = html => {
+  fs.writeFileSync(file, html);
+  require('node:child_process').execFileSync(process.execPath, [path.resolve('scripts/security-shell.cjs')], { cwd: root });
+  return fs.readFileSync(file, 'utf8');
+ };
+ const expected = build(source);
+ assert.match(expected, /script-src 'self' 'sha256-/);
+ assert.equal(build(source.replace(/\n/g, '\r\n')), expected);
+ assert.equal(build(expected), expected);
+});
+
 test('ambiguous dates/hours produce distinct valid options while explicit times remain unambiguous',async()=>{
  const {suggestDeadlineChoices:p}=await load('src/deadlineParser.js');const now=new Date(2026,9,11,10);
  assert.deepEqual(Array.from(p('10/12/2026 at 3pm',now),x=>x.date).sort(),['2026-10-12','2026-12-10']);

@@ -1,0 +1,5 @@
+# The HTML parser normalizes line endings before applying inline script policies.
+dist/*.html text eol=lf
+dist/*.css text eol=lf
+dist/*.js text eol=lf
+.github/workflows/*.yml text eol=lf

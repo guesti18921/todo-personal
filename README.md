@@ -1,6 +1,6 @@
 # TO-DO Personal
 
-Блокнот для задач и заметок. Актуальная версия Android-приложения: **0.4.47**.
+Блокнот для задач и заметок. Версия в этих исходниках — **0.5.0** (Android versionCode 54).
 
 **[Открыть веб-версию](https://todo.m1strell.com/)** — работает в браузере на компьютере и телефоне.
 
@@ -37,7 +37,8 @@ npm run test:browser
 - [Сохранение, синхронизация и резервные файлы](docs/sync-and-offline.md)
 - [Напоминания](docs/reminders.md) и [настройка Web Push](docs/web-push.md)
 - [Языки интерфейса](docs/interface-languages.md)
-- [Изменения Android 0.4.47](RELEASE-0.4.47.md)
+- [Изменения 0.5.0](RELEASE-0.5.0.md)
+- [Изменения 0.4.49](RELEASE-0.4.49.md)
 - [Сборка и проверка Android](docs/android-testing.md)
 
 История исходного проекта сохранена в Git; старое демо не является актуальной версией TO-DO Personal.

@@ -980,9 +980,23 @@ mobileUI.setAccount(activeUser);
 webPush?.setAccount(activeUser);
 reminderEngine.setAccount(activeUser);
 reminderEngine.start().catch(() => mobileUI.setReminderStatus({ native: isNativeApp(), enabled: false, scheduled: 0, error: t('Не удалось подключить уведомления Android. Попробуйте открыть приложение снова.') }));
-setInterval(() => { if (!document.hidden) { reminderEngine.refresh(); languagePreferences.sync(); } }, 15000);
-window.addEventListener('focus', () => reminderEngine.refresh());
-document.addEventListener('visibilitychange', () => { if (!document.hidden) reminderEngine.refresh(); });
+function refreshClock() {
+    mobileUI.refreshCalendar();
+    reminderEngine.refresh();
+}
+// Recalculate local midnight instead of assuming every day lasts 24 hours.
+function scheduleMidnight() {
+    const now = new Date(), midnight = new Date(now);
+    midnight.setHours(24, 0, 0, 0);
+    setTimeout(() => {
+        if (!document.hidden) refreshClock();
+        scheduleMidnight();
+    }, midnight - now);
+}
+scheduleMidnight();
+setInterval(() => { if (!document.hidden) { refreshClock(); languagePreferences.sync(); } }, 15000);
+window.addEventListener('focus', refreshClock);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshClock(); });
 if (!activeUser) {
     const cached = readCachedAccount();
     if (cached && localStorage.getItem(`todo-personal:local:${cached.id}`)) {
@@ -1109,6 +1123,7 @@ if (!isNativeApp() && new URLSearchParams(location.search).get('reauth') === 'go
     }, 0);
 }
 setupNativeApp({ ui: mobileUI, onAuthLink: handleAuthLink, onResume: async () => {
+    mobileUI.refreshCalendar();
     await refreshDeviceTimeFormat();
     await checkAccount();
     await flushNotebook();

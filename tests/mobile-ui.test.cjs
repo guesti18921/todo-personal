@@ -18,7 +18,11 @@ test('search keeps the same focused input and query when the mobile keyboard res
  try {
   await ready(dom); const w = dom.window, d = w.document;
   d.querySelector('[data-view="all"]').click();
-  const search = d.querySelector('#mn-search'); search.focus(); search.value = 'needle';
+  assert.equal(d.querySelector('#mn-search-row').hidden, true);
+  d.querySelector('[data-search-toggle]').click();
+  const search = d.querySelector('#mn-search');
+  assert.equal(d.activeElement, search);
+  search.value = 'needle';
   search.dispatchEvent(new w.Event('input', { bubbles: true })); search.setSelectionRange(3, 3);
   for (let i = 0; i < 3; i++) w.dispatchEvent(new w.Event('resize'));
   assert.equal(d.querySelector('#mn-search'), search);
@@ -101,6 +105,7 @@ test('mobile notebook core flows persist across offline restart', async () => {
   assert.equal(disk().state.notes[0].title, 'Русский · English · Italiano · Español 😀');
   assert.equal(dom.window.localStorage.getItem(draftKey), null);
   click('[data-view="all"]');
+  click('[data-search-toggle]');
   input('#mn-search', 'Español');
   assert.equal(doc().querySelectorAll('.mn-card').length, 1);
   click('[data-open]');click('[data-delete]');
@@ -160,7 +165,11 @@ test('deadline suggestions require confirmation, remember rejection and respect 
   assert.equal(doc().querySelector('.mn-suggestion').hidden, true, 'explicit no-deadline choice is respected');
   click('[name="today"]'); click('[data-save]');
   assert.equal(disk().state.todos.home[0].today, true);
+  const placed = doc().querySelector('[data-open]');
+  assert.equal(placed.closest('section').querySelector('.mn-group').textContent, 'Без срока');
+  click('[data-view="all"]');
   assert.match(doc().querySelector('.mn-meta').textContent, /В Сегодня/);
+  click('[data-view="today"]');
   click('[data-open]');
   assert.equal(doc().querySelector('.mn-suggestion').hidden, true, 'dismissal survives saved record reopening');
   input('#mn-text', 'Сегодня в 19:00 позвонить');
@@ -377,6 +386,228 @@ function listFixture() {
  const seed = [['sb-ihvwqqvndmwtislvgamd-auth-token', JSON.stringify({ access_token: jwt, refresh_token: 'test-only', expires_at: exp, expires_in: 86400, token_type: 'bearer', user: { id, email: 'test@example.com', aud: 'authenticated', role: 'authenticated' } })], [cacheKey, JSON.stringify({ schemaVersion: 1, state, revision: 0, dirty: false, savedAt: new Date().toISOString() })]];
  return { seed, state, date };
 }
+test('0.5.0: Today counts planned tasks, updates on completion and undo, and ignores filters', async t => {
+ const { d, click, input } = await editFixture(t);
+ const progress = () => d.querySelector('.mn-progress progress');
+ assert.ok(d.querySelector('.mn-progress').hidden, 'an overdue task and a note do not count');
+ for (const [title, option] of [['Deadline', '[data-date="today"]'], ['Manual', '[name="today"]']]) {
+  click('.mn-nav .mn-add');
+  input('#mn-text', title);
+  if (title === 'Deadline') click('[data-editor-schedule]');
+  click(option);
+  click('[data-save]');
+ }
+ assert.equal(progress().max, 2);
+ assert.equal(progress().value, 0);
+ const check = () => Array.from(d.querySelectorAll('[data-check]')).find(el => el.getAttribute('aria-label').includes('Manual'));
+ check().click();
+ assert.equal(progress().value, 1);
+ assert.equal(progress().max, 2);
+ click('[data-undo]');
+ assert.equal(progress().value, 0);
+ click('[data-search-toggle]');
+ input('#mn-search', 'Dead');
+ assert.equal(d.querySelector('.mn-group-heading span').textContent, '1');
+ assert.equal(d.querySelector('.mn-progress').hidden, true);
+ click('[data-search-toggle]');
+ assert.equal(d.querySelector('#mn-search').value, '');
+ assert.equal(progress().max, 2);
+ assert.equal(d.querySelector('.mn-progress').hidden, false);
+});
+
+test('0.5.0: quick reminders share state with full settings and never override a custom reminder', async t => {
+ const { d, click, input, disk } = await editFixture(t);
+ const quick = () => d.querySelector('[data-quick-reminder]');
+ click('[data-open="n"]');
+ assert.ok(quick().closest('label').hidden);
+ click('[name="pinned"]');
+ click('[data-save]');
+ assert.deepEqual(disk().state.notes[0].reminder, { mode: 'custom', date: '2099-01-01', time: '09:30' });
+ click('[data-view="all"]');
+ click('[data-open="b"]');
+ assert.equal(quick().closest('label').hidden, false);
+ click('[data-quick-reminder]');
+ assert.equal(d.querySelector('[name="reminderMode"]').value, '15');
+ assert.equal(disk().state.todos.home[1].reminder.mode, '15');
+ click('[data-back]');
+ click('[data-open="b"]');
+ assert.ok(quick().checked);
+ click('[data-quick-reminder]');
+ assert.equal(disk().state.todos.home[1].reminder.mode, 'none');
+ input('#mn-reminder-mode', '60');
+ assert.equal(quick().closest('label').hidden, true);
+ click('[data-save]');
+ assert.equal(disk().state.todos.home[1].reminder.mode, '60');
+});
+
+test('0.5.0: moving an entry out of Today returns keyboard focus to a visible button', async t => {
+ const { d, click } = await editFixture(t);
+ click('[data-open="a"]');
+ click('[data-date="tomorrow"]');
+ click('[data-save]');
+ assert.equal(d.querySelector('[data-open="a"]'), null);
+ assert.equal(d.activeElement, d.querySelector('[data-search-toggle]'));
+});
+
+async function editFixture(t, extra = []) {
+ const f = listFixture(), dom = boot([...f.seed, ...extra]), w = dom.window, d = w.document;
+ t.after(() => w.close());
+ await ready(dom);
+ const click = selector => d.querySelector(selector).click();
+ const input = (selector, value) => {
+  const field = d.querySelector(selector);
+  field.value = value;
+  field.dispatchEvent(new w.Event('input', { bubbles: true }));
+ };
+ const disk = () => JSON.parse(w.localStorage.getItem(cacheKey));
+ return { ...f, w, d, click, input, disk, key: 'todo-personal:entry-edit-draft:' + id + ':a' };
+}
+
+test('stage1: incomplete reminder stays a draft on autosave, Save and Back, until completed', async t => {
+ const { w, d, click, input, disk, key } = await editFixture(t);
+ click('[data-open="a"]');
+ const before = disk().state.todos.home[0];
+ input('#mn-reminder-mode', 'custom');
+ input('#mn-reminder-date', '2099-01-03');
+ assert.deepEqual(disk().state.todos.home[0], before);
+ assert.equal(disk().dirty, false);
+ click('[data-save]');
+ assert.match(d.querySelector('.mn-message').textContent, /Укажите дату/);
+ click('[data-back]');
+ assert.ok(d.querySelector('[data-continue-draft="a"]'));
+ assert.deepEqual(disk().state.todos.home[0], before);
+ click('[data-continue-draft="a"]');
+ input('[name="reminderTime"]', '17:00');
+ click('[data-save]');
+ assert.deepEqual(disk().state.todos.home[0].reminder, { mode: 'custom', date: '2099-01-03', time: '17:00' });
+ assert.equal(w.localStorage.getItem(key), null);
+});
+
+test('stage1: undo deletion retains unfinished details together with the original record', async t => {
+ const { w, d, click, input, disk, key } = await editFixture(t);
+ click('[data-open="a"]');
+ input('#mn-text', '');
+ input('#mn-details', 'Важные правки');
+ const draft = w.localStorage.getItem(key);
+ click('[data-delete]');
+ assert.ok(!disk().state.todos.home.some(e => e.id === 'a'));
+ click('[data-undo]');
+ assert.equal(w.localStorage.getItem(key), draft);
+ click('[data-open="a"]');
+ assert.equal(d.querySelector('#mn-details').value, 'Важные правки');
+ click('[data-restore-saved]');
+ assert.equal(d.querySelector('#mn-text').value, 'Alpha overdue');
+});
+
+test('stage1: reverting to saved text removes the empty draft without a redundant sync', async t => {
+ const prefs = ['todo-personal:preferences:' + id, JSON.stringify({ smartDates: false })];
+ const { w, d, click, input, disk, key } = await editFixture(t, [prefs]);
+ click('[data-open="a"]');
+ input('#mn-text', '');
+ assert.ok(w.localStorage.getItem(key));
+ input('#mn-text', 'Alpha overdue');
+ click('[data-save]');
+ assert.equal(w.localStorage.getItem(key), null);
+ assert.equal(disk().dirty, false);
+ click('[data-open="a"]');
+ assert.equal(d.querySelector('#mn-text').value, 'Alpha overdue');
+});
+
+test('stage1: local day changes refresh Today without losing the search or an open editor', async t => {
+ const { w, d, input, click, date } = await editFixture(t);
+ const Clock = w.Date;
+ let now = new Clock(date(0) + 'T23:59:59');
+ w.Date = class extends Clock {
+  constructor(...args) { super(...(args.length ? args : [now.getTime()])); }
+  static now() { return now.getTime(); }
+ };
+ click('[data-search-toggle]');
+ const search = d.querySelector('#mn-search'), oldLabel = d.querySelector('.mn-date').textContent;
+ search.focus(); input('#mn-search', 'Beta');
+ assert.equal(d.querySelector('[data-open="b"]'), null);
+ now = new Clock(date(1) + 'T00:01:00');
+ w.dispatchEvent(new w.Event('focus'));
+ assert.ok(d.querySelector('[data-open="b"]'));
+ assert.notEqual(d.querySelector('.mn-date').textContent, oldLabel);
+ assert.equal(d.activeElement, search);
+ assert.equal(search.value, 'Beta');
+ click('[data-open="b"]');
+ const field = d.querySelector('#mn-text');
+ field.focus(); input('#mn-text', 'Beta edited');
+ now = new Clock(date(2) + 'T00:01:00');
+ w.dispatchEvent(new w.Event('focus'));
+ assert.equal(d.activeElement, field);
+ assert.equal(field.value, 'Beta edited');
+ assert.equal(d.querySelector('[data-date="today"]').getAttribute('aria-pressed'), 'false');
+ click('[data-back]');
+ assert.match(d.querySelector('[data-open="b"]').textContent, /Просрочено/);
+});
+
+test('stage2: narrowing search retains matching cards, widening restores groups and clearing restores all', async t => {
+ const { d, click, input } = await editFixture(t);
+ click('[data-view="all"]');
+ const card = d.querySelector('[data-open="a"]');
+ click('[data-search-toggle]');
+ input('#mn-search', 'Alp');
+ assert.equal(d.querySelector('[data-open="a"]'), card);
+ assert.equal(d.querySelectorAll('.mn-card').length, 1);
+ assert.equal(d.querySelectorAll('.mn-group').length, 1);
+ input('#mn-search', 'Alpha!');
+ assert.ok(d.querySelector('.mn-empty'));
+ input('#mn-search', 'café');
+ assert.ok(d.querySelector('[data-open="c"]'));
+ input('#mn-search', '');
+ assert.equal(d.querySelectorAll('.mn-card').length, 4);
+ const filter = d.querySelector('[data-filter="task"]');
+ filter.focus(); filter.click();
+ assert.equal(d.activeElement, filter);
+ assert.equal(d.querySelectorAll('.mn-card').length, 3);
+ assert.equal(d.querySelector('[data-reset-filters]').hidden, false);
+});
+
+test('stage2: creation in Today makes placement explicit and keeps the optional deadline', async t => {
+ const { d, click, input, disk } = await editFixture(t);
+ click('.mn-add');
+ assert.ok(d.querySelector('.mn-editor-writing [name="today"]'));
+ input('#mn-text', 'No deadline');
+ click('[data-save]');
+ assert.match(d.querySelector('.mn-message').textContent, /Все записи/);
+ assert.equal(disk().state.todos.home.at(-1).today, false);
+ click('.mn-add'); input('#mn-text', 'Show today');
+ click('[name="today"]'); click('[data-save]');
+ assert.match(d.querySelector('.mn-list').textContent, /Show today/);
+ assert.equal(disk().state.todos.home.at(-1).date, '');
+});
+
+test('stage2: undo restores an autosaved task across type changes and tab navigation', async t => {
+ const { d, click, input, disk } = await editFixture(t);
+ const before = disk().state;
+ click('[data-open="a"]');
+ assert.match(d.querySelector('.mn-autosave').textContent, /автоматически/);
+ input('#mn-text', 'Revised');
+ click('[data-type="note"]');
+ click('[data-back]');
+ assert.ok(disk().state.notes.some(n => n.title === 'Revised'));
+ click('[data-view="done"]');
+ click('[data-undo]');
+ assert.deepEqual(disk().state, before);
+ click('[data-view="today"]'); click('[data-open="a"]');
+ click('[data-delete]'); click('[data-view="all"]'); click('[data-undo]');
+ assert.deepEqual(disk().state, before);
+});
+
+test('stage2: rejected undo leaves the last durable edit intact', async t => {
+ const { d, w, click, input, disk } = await editFixture(t);
+ click('[data-open="a"]'); input('#mn-text', 'Keep me'); click('[data-save]');
+ const saved = disk().state;
+ const proto = w.Storage.prototype, set = proto.setItem;
+ proto.setItem = function(key, value) { if (key === cacheKey) throw Error('quota'); return set.call(this, key, value); };
+ click('[data-undo]');
+ assert.deepEqual(disk().state, saved);
+ assert.match(d.querySelector('[data-open="a"]').textContent, /Keep me/);
+ assert.match(d.querySelector('.mn-message').textContent, /Не удалось отменить/);
+});
+
 test('untrusted record text, attributes and restored drafts remain literal in both interface languages', async () => {
  const payload = '<img src=x onerror="window.__injected=1"><svg onload="window.__injected=2"></svg><script>window.__injected=3</script>&quot;';
  const details = '</textarea><img src=x onerror="window.__injected=4">';
@@ -389,7 +620,12 @@ test('untrusted record text, attributes and restored drafts remain literal in bo
   const dom = boot([...f.seed, [draftKey, JSON.stringify(draft)]], false, null, [language]);
   const w = dom.window, d = w.document;
   const safe = () => {
-   assert.equal(d.querySelector('.mobile-notebook script, .mobile-notebook img, .mobile-notebook svg, .mobile-notebook iframe'), null);
+   assert.equal(d.querySelector('.mobile-notebook script, .mobile-notebook img, .mobile-notebook iframe, .mn-title svg, .mn-details svg, .mn-draft-slot svg'), null);
+   for (const svg of d.querySelectorAll('.mobile-notebook svg')) {
+    assert.ok(svg.matches('[aria-hidden="true"][focusable="false"]'));
+    assert.equal(svg.querySelector(':not(path, circle, rect)'), null);
+    assert.ok(svg.childElementCount > 0);
+   }
    assert.equal(d.querySelector('.mobile-notebook [onclick], .mobile-notebook [onerror], .mobile-notebook [onload]'), null);
    assert.equal(w.__injected, undefined);
   };
@@ -397,6 +633,7 @@ test('untrusted record text, attributes and restored drafts remain literal in bo
    await ready(dom); d.querySelector('[data-view="all"]').click();
    assert.equal(d.querySelector('.mn-title').textContent, payload);
    assert.equal(d.querySelector('.mn-details').textContent, details); safe();
+   d.querySelector('[data-search-toggle]').click();
    const search = d.querySelector('#mn-search'); search.value = '<img'; search.dispatchEvent(new w.Event('input', { bubbles: true }));
    assert.equal(d.querySelectorAll('.mn-card').length, 2); safe();
    const taskButton = Array.from(d.querySelectorAll('[data-open]')).find(x => x.dataset.open === f.state.todos.home[0].id);
@@ -466,7 +703,7 @@ test('draft recovery is visible after restart, discard is reversible and storage
   assert.equal(dom.window.localStorage.getItem(draftKey), null);
   assert.equal(d.querySelector('[data-continue-draft]'), null);
   assert.ok(JSON.parse(dom.window.localStorage.getItem(cacheKey)).state.notes.some(n => n.title === draft.text));
-  d.querySelector('[data-view="settings"]').click(); assert.match(d.querySelector('.mn-main').textContent, /версия 0\.4\.47/);
+  d.querySelector('[data-view="settings"]').click(); assert.match(d.querySelector('.mn-main').textContent, /версия 0\.5\.0/);
  } finally { dom.window.close(); }
 });
 test('notification permissions are shown only after choosing a reminder and return when needed', async () => {
@@ -492,6 +729,7 @@ test('long note previews are clamped while editing, saving and searching retain 
   await ready(dom); d.querySelector('[data-view="all"]').click();
   const title = d.querySelector('[data-open="long-note"] .mn-title');
   assert.equal(title.textContent, fullText, 'preview clipping never truncates record contents');
+  d.querySelector('[data-search-toggle]').click();
   const search = d.querySelector('#mn-search'); search.value = '30. Строка'; search.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
   assert.equal(d.querySelectorAll('[data-open]').length, 1, 'search still finds text beyond the preview');
   d.querySelector('[data-open="long-note"]').click();
@@ -527,6 +765,7 @@ test('list filters and account sorting combine with scoped selection, bulk compl
   click('[data-undo]'); assert.equal(state().notes[0].date, f.date(0));
   // A new search clears selection, so hidden records cannot be affected.
   click('[data-selection-toggle]'); click('[data-select="a"]');
+  doc().querySelector('[data-search-toggle]').click();
   const search = doc().querySelector('#mn-search'); search.value = 'café'; search.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
   assert.equal(doc().querySelectorAll('[data-select]').length, 1); assert.equal(doc().querySelector('[data-select]').dataset.select, 'c');
   assert.equal(doc().querySelector('[data-bulk="complete"]').disabled, true);
@@ -872,7 +1111,7 @@ test('public documents are grouped in settings and privacy is available before l
   const links = [...d.querySelectorAll('.mn-about-links a')];
   assert.deepEqual(links.map(a => new URL(a.href).pathname), ['/privacy.html', '/support.html', '/delete-account.html']);
   assert.ok(links.every(a => a.target === '_blank' && a.rel.includes('noopener')));
-  assert.equal(d.querySelector('.mn-version').textContent, 'TO-DO Personal · версия 0.4.47');
+  assert.equal(d.querySelector('.mn-version').textContent, 'TO-DO Personal · версия 0.5.0');
  } finally { dom.window.close(); }
 });
 
@@ -901,6 +1140,7 @@ test('delete all affects only search results, requires confirmation and supports
  try {
   await ready(dom); const d = dom.window.document;
   d.querySelector('[data-view="all"]').click();
+  d.querySelector('[data-search-toggle]').click();
   const search = d.querySelector('#mn-search'); search.value = 'note'; search.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
   d.querySelector('[data-selection-toggle]').click(); d.querySelector('[data-select-visible]').click(); d.querySelector('[data-bulk="delete"]').click();
   assert.equal(JSON.parse(dom.window.localStorage.getItem(cacheKey)).state.notes.length, 1);
@@ -998,6 +1238,7 @@ test('a large notebook keeps every entry and long Unicode text through editing a
   await ready(dom); let w = dom.window, d = w.document;
   d.querySelector('[data-view="all"]').click();
   assert.equal(d.querySelectorAll('.mn-card').length, 1003);
+  d.querySelector('[data-search-toggle]').click();
   const search = d.querySelector('#mn-search'); search.value = 'unique-999'; search.dispatchEvent(new w.Event('input', { bubbles: true }));
   assert.equal(d.querySelectorAll('.mn-card').length, 1);
   d.querySelector('[data-open]').click();

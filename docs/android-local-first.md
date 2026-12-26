@@ -1,12 +1,14 @@
 # TO-DO Personal: current capabilities
 
-Current Android baseline: **0.4.47**, versionCode **51**. This document describes the current application; version-specific release notes describe historical changes.
+Current Android baseline: **0.5.0**, versionCode **54**. This document describes the current application; version-specific release notes describe historical changes.
 
 The web app is https://todo.m1strell.com/ . The optional preview at https://todo.m1strell.com/mobile-preview/ uses the same interface and colour palette. Account-scoped local data belongs to the browser origin; a different URL path is not a separate account-storage boundary. Android packages the web interface with Capacitor and native extensions generated from locked dependencies.
 
 ## Implemented
 
-- Today / All entries / Completed / Settings, large +, optional deadlines, no-date pinning to Today, selected date chips and full page scrolling.
+- Today / All entries / Completed / Settings with a central create button in the bottom bar below 1024 CSS pixels. At 1024 pixels and wider, creation and navigation move to a sidebar.
+- Daily progress counts tasks due today and undated tasks added to Today. Completed undated tasks count only on the local day of completion. Overdue tasks and notes are separate from the daily plan.
+- Both writing fields stay visible in the editor. The quick 15-minute reminder switch uses the same reminder setting as the full editor and stays hidden for other configured intervals or custom times.
 - Tasks and notes with unrestricted multilingual text, autosave, per-account drafts, search, completion/restoration, deletion and undo.
 - Deadline filters, account/device sorting preference and selection for batch completion/restoration or moving to tomorrow, with safe undo.
 - Account-scoped snapshots, offline browser shell, offline cached-account opening, conditional Supabase sync, timeout and automatic connection retries.
@@ -19,7 +21,7 @@ The web app is https://todo.m1strell.com/ . The optional preview at https://todo
 
 ## Saving and drafts
 
-New entries remain local drafts until saved. Existing entries with non-empty main text save changes automatically; Back also attempts to save them. Back is not an undo operation. Local persistence failures keep an error visible instead of reporting success. Local saving and cloud confirmation have distinct statuses. Drafts stay on the current device and should not be treated as synchronized records.
+New entries remain local drafts until saved. Existing entries autosave when the main text is non-empty and the reminder is complete. Back keeps unfinished edits in a local draft, leaving the last valid record and alarm intact. Undoing a deletion restores the saved record with its draft still available. After deletion, unfinished edits can also be recovered as a new record or discarded. Local persistence failures keep an error visible instead of reporting success. Local saving and cloud confirmation have distinct statuses. Drafts stay on the current device and should not be treated as synchronized records.
 
 ## Release checks and limits
 

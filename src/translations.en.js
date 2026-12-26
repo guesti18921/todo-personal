@@ -1,5 +1,8 @@
 // Interface text only. Never pass entry contents through this dictionary.
 export default {
+  "Выполнено за день": "Daily progress",
+  "На сегодня": "Scheduled today",
+  "Напомнить за 15 минут": "Remind 15 minutes before",
   "История копий": "Backup history",
   "До трёх копий на этом устройстве. Старые копии удаляются только по вашему выбору. Перед удалением можно сохранить файл.": "Keep up to three backups on this device. Older backups are deleted only when you choose. You can save a file before deleting a copy.",
   "КБ": "KB",
@@ -267,6 +270,8 @@ export default {
   "Запишите мысль или задачу": "Write a thought or task",
   "Напишите текст записи.": "Write some text for your entry.",
   "Запись сохранена.": "Entry saved.",
+  "Изменения сохраняются автоматически.": "Changes are saved automatically.",
+  "Без срока запись сохраняется во «Все записи».": "Entries without a due date are saved in All entries.",
   "Запись сохранена. Она доступна во «Все записи».": "Entry saved. You can find it in “All entries”.",
   "Запись удалена.": "Entry deleted.",
   "Удалить запись": "Delete entry",
@@ -360,7 +365,7 @@ export default {
   "Офлайн-запуск пока не подтверждён. Откройте страницу с интернетом и дождитесь подготовки.": "Offline access is not ready yet. Open this page with internet and wait for setup.",
   "Для запуска без интернета сначала откройте эту страницу с сетью и дождитесь подготовки офлайн-версии.": "To open the notebook offline, first open this page with internet and wait for offline setup.",
   "О приложении": "About",
-  "TO-DO Personal · версия 0.4.47": "TO-DO Personal · version 0.4.47",
+  "TO-DO Personal · версия 0.5.0": "TO-DO Personal · version 0.5.0",
   "Мобильный блокнот": "Mobile notebook",
   "Создать запись": "Create entry",
   "Разделы блокнота": "Notebook sections",

@@ -1,5 +1,9 @@
 node_modules/
 /android/
+/dist/chunks/
+/dist/password-reset.js
+/audit-output/
+/scripts/__pycache__/
 
 *.p12
 *.jks
