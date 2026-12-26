@@ -28,6 +28,12 @@ test('search keeps the same focused input and query when the mobile keyboard res
   assert.equal(d.querySelector('#mn-search'), search);
   assert.equal(d.activeElement, search); assert.equal(search.value, 'needle');
   assert.equal(search.selectionStart, 3);
+  search.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  const toggle = d.querySelector('[data-search-toggle]');
+  assert.equal(d.activeElement, toggle);
+  w.dispatchEvent(new w.Event('resize'));
+  assert.equal(d.activeElement, toggle, 'keyboard closing after Escape preserves focus');
+  assert.equal(d.querySelector('#mn-search-row').hidden, true);
   d.querySelector('[data-view="today"]').click();
   assert.equal(d.querySelector('.mn-main h1').textContent, 'Сегодня');
   d.querySelector('[data-view="settings"]').click();

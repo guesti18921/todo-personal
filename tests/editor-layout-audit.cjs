@@ -28,6 +28,7 @@ module.exports = async (browser, origin, { seed, cacheKey }) => {
   assert.equal(await page.locator('#mn-search').evaluate(el => document.activeElement === el && el.selectionStart === 3), true);
   await page.keyboard.press('Escape');
   assert.equal(await page.locator('#mn-search').isVisible(), false);
+  await page.evaluate(() => window.dispatchEvent(new Event('resize')));
   assert.equal(await page.locator('[data-search-toggle]').evaluate(el => document.activeElement === el), true);
   await page.setViewportSize({width: 390, height: 844});
   await page.locator('[data-view="all"]').click(); await page.locator('.mn-add').click();

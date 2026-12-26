@@ -1015,7 +1015,8 @@ if (!activeUser) {
         loadAccount(cached.id, ticket);
     }
 }
-window.addEventListener('resize', () => mobileUI.render());
+// CSS and the editor's media query handle resizing. Rebuilding the notebook
+// here would remove the focused control as the on-screen keyboard closes.
 const handleRegularAuthLink = createAuthLinkHandler({ auth: supabase.auth, onStatus(result) {
     if (result === 'pending') authMessage.textContent = t('Завершаем вход…');
     if (result === 'error') {
