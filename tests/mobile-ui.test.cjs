@@ -187,9 +187,11 @@ test('deadline suggestions require confirmation, remember rejection and respect 
   const saved = snapshot(); dom.window.close(); dom = boot(saved); await ready(dom);
   click('.mn-add'); input('#mn-text', 'Tomorrow at 6 pm call');
   assert.equal(doc().querySelector('.mn-suggestion').hidden, true, 'disabled preference survives offline restart');
+  assert.equal(doc().querySelector('.mn-language-examples'), null, 'disabled suggestions do not advertise unavailable actions');
   click('[data-back]'); click('[data-view="settings"]'); click('[data-smart-dates]');
   click('[data-view="all"]'); click('.mn-add');
   assert.equal(doc().querySelector('.mn-suggestion').hidden, false, 'enabled preference applies to the existing draft');
+  assert.equal(doc().querySelectorAll('.mn-language-examples li').length, 2);
   click('[data-dismiss-deadline]'); click('[data-back]'); click('.mn-add');
   assert.equal(doc().querySelector('.mn-suggestion').hidden, true, 'draft remembers rejection');
   input('#mn-text', '明日午後6時電話する');
@@ -709,7 +711,7 @@ test('draft recovery is visible after restart, discard is reversible and storage
   assert.equal(dom.window.localStorage.getItem(draftKey), null);
   assert.equal(d.querySelector('[data-continue-draft]'), null);
   assert.ok(JSON.parse(dom.window.localStorage.getItem(cacheKey)).state.notes.some(n => n.title === draft.text));
-  d.querySelector('[data-view="settings"]').click(); assert.match(d.querySelector('.mn-main').textContent, /версия 0\.5\.1/);
+  d.querySelector('[data-view="settings"]').click(); assert.match(d.querySelector('.mn-main').textContent, /версия 0\.5\.2/);
  } finally { dom.window.close(); }
 });
 test('notification permissions are shown only after choosing a reminder and return when needed', async () => {
@@ -1117,7 +1119,7 @@ test('public documents are grouped in settings and privacy is available before l
   const links = [...d.querySelectorAll('.mn-about-links a')];
   assert.deepEqual(links.map(a => new URL(a.href).pathname), ['/privacy.html', '/support.html', '/delete-account.html']);
   assert.ok(links.every(a => a.target === '_blank' && a.rel.includes('noopener')));
-  assert.equal(d.querySelector('.mn-version').textContent, 'TO-DO Personal · версия 0.5.1');
+  assert.equal(d.querySelector('.mn-version').textContent, 'TO-DO Personal · версия 0.5.2');
  } finally { dom.window.close(); }
 });
 

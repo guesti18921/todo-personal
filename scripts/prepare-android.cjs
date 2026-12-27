@@ -50,8 +50,8 @@ for (const name of ['BackupFilesPlugin.java', 'ReminderClock.java', 'ReminderClo
 fs.copyFileSync(path.join(root, 'native/android/time_picker_theme.xml'), path.join(root, 'android/app/src/main/res/values/time_picker_theme.xml'));
 const gradlePath = path.join(root, 'android/app/build.gradle');
 const gradle = fs.readFileSync(gradlePath, 'utf8')
-    .replace(/versionCode \d+/, 'versionCode 55')
-    .replace(/versionName "[^"]+"/, 'versionName "0.5.1"');
+    .replace(/versionCode \d+/, 'versionCode 56')
+    .replace(/versionName "[^"]+"/, 'versionName "0.5.2"');
 fs.writeFileSync(gradlePath, gradle);
 const drawable = path.join(root, 'android/app/src/main/res/drawable');
 fs.mkdirSync(drawable, { recursive: true });

@@ -4,6 +4,7 @@ const icons = {
     select: '<path d="m2 6 2 2 4-5m3 3h10M2 15l2 2 4-5m3 3h10M11 20h7"/>',
     check: '<path d="m4 12 5 5L20 6"/>',
     plus: '<path d="M5 12h14M12 5v14"/>',
+    info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.5"/>',
     back: '<path d="M20 12H4m7-7-7 7 7 7"/>',
     today: '<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18"/><circle cx="8" cy="15" r="1" fill="currentColor"/>',
     all: '<rect x="5" y="3" width="16" height="18" rx="3"/><path d="M3 8h4m-4 4h4m-4 4h4m4-8h6m-6 4h4"/>',
