@@ -1,7 +1,8 @@
+import { checkpoint, recoverCheckpoint } from './androidJournal.js';
 import { preserveRecovery } from './backupStore.js';
 import { createNotebookWriter } from './notebookWriter.js';
 import { supabase } from './supabaseClient.js';
-import { normalizeNotebook, readLocalNotebook, writeLocalNotebook } from './localNotebook.js';
+import { normalizeNotebook, decodeLocalNotebook, readLocalNotebook, writeLocalNotebook } from './localNotebook.js';
 
 import { syncFailureDetails } from './syncFailure.js';
 import { stable, combineNotebooks, compareNotebooks, notebookSummary } from './syncModel.js';
@@ -45,7 +46,10 @@ export function getDraft() { return context ? copy(context.state) : null; }
 function stash(c) {
     const stamp = new Date().toISOString();
     c.localSaved = writeLocalNotebook(c.id, { ...c, savedAt: stamp });
-    if (c.localSaved) c.savedAt = stamp;
+    if (c.localSaved) {
+        c.savedAt = stamp;
+        checkpoint(c.id);
+    }
     // Delete an old draft only after its replacement has been persisted.
     if (c.localSaved) {
         try { localStorage.removeItem(key(c.id)); } catch (_) { /* retained safely */ }
@@ -66,14 +70,22 @@ function report(c, message) {
 function reportFailure(c, error, status) {
     c.failure = syncFailureDetails(error, status);
     c.phase = c.failure.phase;
+    if (c.phase === 'limited') c.limitedUntil = Date.now() + 60000;
+    else if (c.failure.status) c.limitedUntil = 0;
     if (context === c) notify(c.localSaved ? 'Sync unavailable' : 'Not saved: sync unavailable. Keep this tab open.', getSyncDetails());
 }
 function scheduleRetry(c) {
-    clearTimeout(retryTimer);
     if (context !== c || !c.dirty || c.conflict) return;
+    clearTimeout(retryTimer);
+    const phase = c.failure?.phase;
+    // Do not hammer a rejected session or defeat rate limits on every keystroke.
+    const minimum = phase === 'limited' ? 60000 : phase && !['server', 'offline'].includes(phase) ? 30000 : 0;
+    const delay = Math.max(minimum, Math.round(c.retryDelay * (1 + Math.random() * 0.2)));
+    c.retryAfter = phase ? Date.now() + delay : 0;
+    c.retryPhase = phase;
     retryTimer = setTimeout(() => {
         if (context === c) flushNotebook();
-    }, c.retryDelay);
+    }, delay);
     c.retryDelay = Math.min(c.retryDelay * 2, 60000);
 }
 export async function openNotebook(id, { onWaiting } = {}) {
@@ -83,6 +95,8 @@ export async function openNotebook(id, { onWaiting } = {}) {
     const c = { id, state: empty(), revision: 0, dirty: false, conflict: false, running: null, localSaved: false, retryDelay: 2000 };
     context = c;
     // Restore a complete account snapshot without waiting for the network.
+    await recoverCheckpoint(id, () => context === c, decodeLocalNotebook);
+    if (context !== c) return null;
     const cached = readLocalNotebook(id);
     let draft;
     if (!cached) {
@@ -149,51 +163,78 @@ export function saveNotebook(state) {
     const stored = stash(c);
     report(c, stored ? 'Saved locally — waiting for sync' : 'Unsaved changes — keep this tab open');
     clearTimeout(timer);
-    timer = setTimeout(() => { flushNotebook(); }, 500);
+    timer = setTimeout(() => { if (context === c) flushNotebook({ background: true }); }, 500);
     return stored;
 }
-export async function flushNotebook() {
+export async function flushNotebook({ background = false, reconnect = false } = {}) {
     const c = context;
     if (!c) return true;
     if (c.running) return c.running;
     if (!c.dirty) return true;
+    if (background && c.limitedUntil > Date.now()) {
+        // A read may have been throttled before the first local edit.
+        if (!c.retryAfter) {
+            clearTimeout(retryTimer);
+            retryTimer = setTimeout(() => { if (context === c) flushNotebook(); }, c.limitedUntil - Date.now());
+        }
+        return false;
+    }
+    if (background && c.retryAfter > Date.now() && !(reconnect && ['offline', 'server'].includes(c.retryPhase))) return false;
     if (c.conflict) { report(c, 'Conflict: download your draft before loading the cloud copy.'); return false; }
+    clearTimeout(timer);
+    clearTimeout(retryTimer);
     c.running = (async () => {
+        let sent;
         try {
             while (c.dirty && context === c) {
                 report(c, 'Saving...');
-                const sent = copy(c.state);
+                sent = copy(c.state);
                 const { data, error, status } = await supabase.from('notebooks')
                     .update({ ...sent, revision: c.revision + 1 })
                     .eq('user_id', c.id).eq('revision', c.revision).select('revision').retry(false);
                 if (context !== c) return false;
                 if (error) throw { ...error, message: error.message, status: status ?? error.status };
                 if (!data?.length) {
-                    c.conflict = true;
-                    stash(c);
-                    report(c, 'Conflict: download your draft before loading the cloud copy.');
-                    return false;
-                }
-                c.revision = data[0].revision;
+                    // A conditional write may already have succeeded on a lost connection.
+                    // Advance only over an exact copy, never over another device's changes.
+                    const check = await supabase.from('notebooks').select('revision,todos,notes').eq('user_id', c.id).single().retry(false);
+                    if (context !== c) return false;
+                    if (check.error) throw { ...check.error, message: check.error.message, status: check.status ?? check.error.status };
+                    const row = check.data;
+                    const matches = candidate => candidate && stable(candidate) === stable({ todos: row.todos, notes: row.notes });
+                    if (row?.revision !== c.revision + 1 || !(matches(sent) || matches(c.unconfirmed))) {
+                        c.conflict = true;
+                        stash(c);
+                        report(c, 'Conflict: download your draft before loading the cloud copy.');
+                        return false;
+                    }
+                    c.revision = row.revision;
+                    sent = { todos: row.todos, notes: row.notes };
+                } else c.revision = data[0].revision;
+                c.unconfirmed = null;
                 c.syncedAt = new Date().toISOString();
                 c.dirty = stable(c.state) !== stable(sent);
                 stash(c);
             }
             if (context === c) clearTimeout(retryTimer);
+            c.limitedUntil = 0;
+            c.retryAfter = 0;
             c.retryDelay = 2000;
             report(c, c.localSaved ? 'Saved' : 'Saved to cloud — local storage unavailable');
             return !c.dirty;
         } catch (error) {
+            if (context !== c) return false;
             reportFailure(c, error);
+            if (['offline', 'server'].includes(c.failure?.phase)) c.unconfirmed ??= sent;
             scheduleRetry(c);
             return false;
         } finally { c.running = null; }
     })();
     return c.running;
 }
-export async function readCloudChanges({ checkOnly = false } = {}) {
+export async function readCloudChanges({ checkOnly = false, background = false } = {}) {
     const c = context;
-    if (!c || c.dirty || c.running) return null;
+    if (!c || c.dirty || c.running || (background && c.limitedUntil > Date.now())) return null;
     const revision = c.revision;
     // Check only the revision before downloading notebook contents.
     const current = () => context === c && !c.dirty && !c.running && c.revision === revision;
@@ -203,6 +244,7 @@ export async function readCloudChanges({ checkOnly = false } = {}) {
         reportFailure(c, probe.error, probe.status);
         return null;
     }
+    c.limitedUntil = 0;
     if (!Number.isSafeInteger(probe.data?.revision) || probe.data.revision < revision) {
         report(c, 'Cloud revision is older; local data has been retained.');
         return null;
@@ -266,8 +308,9 @@ export async function resolveConflict(mode) {
     const dirty = stable(state) !== stable(preview.state);
     const next = { ...c, state, revision: preview.revision, dirty, conflict: false, preview: null, syncedAt: dirty ? c.syncedAt : new Date().toISOString(), savedAt: new Date().toISOString() };
     if (!writeLocalNotebook(c.id, next)) throw new Error('Не удалось сохранить выбранную копию на устройстве. Текущие записи оставлены без изменений.');
+    checkpoint(c.id);
     clearTimeout(timer); clearTimeout(retryTimer);
-    Object.assign(c, next, { localSaved: true, conflict: false, preview: null, retryDelay: 2000 });
+    Object.assign(c, next, { localSaved: true, conflict: false, preview: null, retryDelay: 2000, unconfirmed: null, retryAfter: 0 });
     report(c, dirty ? 'Saved locally — waiting for sync' : 'Saved');
     if (dirty) scheduleRetry(c);
     return copy(c.state);
@@ -280,8 +323,8 @@ window.addEventListener('beforeunload', event => {
     // A persisted offline edit can safely outlive this tab.
     if (context?.dirty && !context.localSaved) { event.preventDefault(); event.returnValue = ''; }
 });
-function resumeSync() {
-    if (context?.dirty) return flushNotebook();
+function resumeSync(event) {
+    if (context?.dirty) return flushNotebook({ background: true, reconnect: !event || event.type === 'online' });
 }
 // Network events are hints; only a failed server request proves unavailability.
 window.addEventListener('offline', resumeSync);

@@ -1,4 +1,4 @@
-# Interface languages — current Android baseline 0.5.2
+# Interface languages — current Android baseline 0.5.3
 
 The mobile notebook has Russian and English interface translations. Entries can contain text in any language. Deadline suggestions currently recognize common expressions in Russian, English, German, Italian, Spanish, Chinese, Japanese, French, Portuguese and Korean.
 

@@ -1,4 +1,5 @@
-import { recoveryHistory, readRecovery, removeRecovery, preserveRecovery, parseBackup, mergeImported, BACKUP_BYTES } from './backupStore.js';
+import { removeCheckpoint } from './androidJournal.js';
+import { validBackupDates, recoveryHistory, readRecovery, removeRecovery, preserveRecovery, parseBackup, mergeImported, BACKUP_BYTES } from './backupStore.js';
 import { stable, notebookSummary } from './syncModel.js';
 import { pickWebBackup } from './backupFiles.js';
 import { NATIVE_OAUTH_KEY, nativeOAuthStorage, createNativeOAuthGate } from './nativeOAuth.js';
@@ -479,7 +480,13 @@ if (authReturnParams.has('error')) {
 
 let generation = 0;
 let ready = false;
-let polling = false;
+let polling = null;
+let loadingTicket = null, loadRetry = null, loadDelay = 2000;
+function resetLoadRetry() {
+    clearTimeout(loadRetry);
+    loadRetry = null;
+    loadDelay = 2000;
+}
 let changingAccount = false;
 
 onSaveStatus((message, details) => { mobileUI?.setStatus(message, details); });
@@ -496,6 +503,7 @@ function applyState(state) {
     if (ready) reminderEngine?.refresh();
 }
 function resetScreen() {
+    resetLoadRetry();
     ready = false;
     todoApp.hidden = true;
     todoApp.inert = true;
@@ -540,7 +548,7 @@ const checkAccount = createAccountGuard({
         languagePreferences.bindUser(null);
         mobileUI?.setAccount(null);
         await webPush?.setAccount(null);
-        const cleaned = clearDeletedAccount(localStorage, owner);
+        const cleaned = await clearDeletedAccount(localStorage, owner, removeCheckpoint);
         const remindersCleared = await reminderEngine?.setAccount(null);
         // Avoid signing out a new account if the user logged in during cleanup.
         if (activeUser) return;
@@ -576,12 +584,17 @@ async function offerLocalResetAfterDeletion() {
 }
 
 async function loadAccount(id, ticket) {
+    if (ticket !== generation || id !== activeUser || loadingTicket === ticket || ready || changingAccount) return;
+    loadingTicket = ticket;
+    clearTimeout(loadRetry);
+    loadRetry = null;
     retryLoad.disabled = switchAccount.disabled = true;
     authMessage.textContent = t('Открываем ваши записи…');
     try {
         const state = await openNotebook(id, { onWaiting() { if (ticket === generation) authMessage.textContent = t('Блокнот открыт в другой вкладке. Закройте её — здесь он откроется автоматически.'); } });
         if (ticket !== generation || !state) return;
         applyState(state);
+        resetLoadRetry();
         ready = true;
         reminderEngine?.refresh();
         authScreen.hidden = true;
@@ -603,7 +616,15 @@ async function loadAccount(id, ticket) {
                 request: 'Не удалось обработать запрос загрузки блокнота. Повторите попытку или обратитесь в поддержку.'
             }[syncFailurePhase(error)] || 'Не удалось открыть записи. Проверьте интернет и попробуйте снова. Если это первый вход на устройстве, для загрузки записей нужна сеть.');
         retryLoad.hidden = switchAccount.hidden = false;
+        // Only a failed first download needs this path. Cached notebooks open immediately.
+        if (['server', 'offline'].includes(syncFailurePhase(error))) {
+            loadRetry = setTimeout(() => {
+                if (!document.hidden) loadAccount(id, ticket);
+            }, loadDelay + Math.round(Math.random() * loadDelay * 0.2));
+            loadDelay = Math.min(60000, loadDelay * 2);
+        }
     } finally {
+        if (loadingTicket === ticket) loadingTicket = null;
         if (ticket === generation) retryLoad.disabled = switchAccount.disabled = false;
     }
 }
@@ -771,7 +792,7 @@ async function deleteAccount() {
             mobileUI?.setAccount(null);
         await webPush?.setAccount(null);
         }
-        const cleaned = clearDeletedAccount(localStorage, owner);
+        const cleaned = await clearDeletedAccount(localStorage, owner, removeCheckpoint);
         const remindersCleared = await reminderEngine?.setAccount(activeUser);
         if (!activeUser) {
             if (webPush && !await webPush.disable()) throw new Error('Could not stop notifications');
@@ -802,15 +823,21 @@ function shouldDeferCloud() {
         || document.querySelector('.create-new-open, .edit-popup-open, .details-popup-open')
         || mobileUI?.isEditing());
 }
-async function refreshCloud() {
-    if (!ready || polling || changingAccount || document.hidden) return;
-    polling = true;
+async function refreshCloud({ reconnect = false } = {}) {
+    if (!ready || polling === generation || changingAccount || document.hidden) return;
+    const ticket = generation;
+    polling = ticket;
     try {
-        if (hasPendingChanges()) await flushNotebook();
-        if (!ready || changingAccount || hasPendingChanges()) return;
-        const state = await readCloudChanges({ checkOnly: shouldDeferCloud });
-        if (state && ready) applyState(state);
-    } finally { polling = false; }
+        if (hasPendingChanges()) await flushNotebook({ background: true, reconnect });
+        if (ticket !== generation || !ready || changingAccount || hasPendingChanges()) return;
+        const state = await readCloudChanges({ checkOnly: shouldDeferCloud, background: true });
+        if (state && ticket === generation && ready) applyState(state);
+    } finally { if (polling === ticket) polling = null; }
+}
+function resumeConnection() {
+    if (document.hidden || changingAccount || !activeUser) return;
+    if (ready) return refreshCloud({ reconnect: true });
+    if (loadRetry !== null) return loadAccount(activeUser, generation);
 }
 setInterval(refreshCloud, 10000);
 window.addEventListener('focus', refreshCloud);
@@ -818,7 +845,7 @@ window.addEventListener('focus', refreshCloud);
 setInterval(() => { if (!document.hidden && !changingAccount) checkAccount(); }, 10000);
 window.addEventListener('focus', checkAccount);
 window.addEventListener('online', checkAccount);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) checkAccount(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { checkAccount(); resumeConnection(); } });
 if (!isNativeApp()) webPush = createWebPush({
     auth: supabase.auth, fetcher: boundedFetch, serverUrl: SUPABASE_URL, publicKey: SUPABASE_PUBLIC_KEY,
     language: getLanguage, onStatus: value => mobileUI?.setPushStatus(value)
@@ -938,6 +965,7 @@ mobileUI = createMobileNotebook({
         if (!owner || !ready) throw new Error(t('Дождитесь открытия блокнота.'));
         const data = typeof recovery === 'string' ? readRecovery(localStorage, owner, recovery) : recovery ? getRecoveryCopy() : { format: 'todo-personal-backup-v1', owner, exportedAt: new Date().toISOString(), state: getDraft() };
         if (!data) throw new Error(t('Нет сохранённой копии для скачивания.'));
+        if (!recovery && !validBackupDates(data.state)) throw new Error(t('Исправьте неверную дату срока или напоминания перед созданием копии.'));
         const raw = JSON.stringify(data, null, 2);
         if (new TextEncoder().encode(raw).length > BACKUP_BYTES) throw new Error(t('Файл слишком большой. Максимальный размер — 8 МБ.'));
         const name = `todo-personal-${recovery ? 'recovery' : 'backup'}-${new Date().toISOString().slice(0, 10)}.json`;
@@ -1125,11 +1153,10 @@ if (!isNativeApp() && new URLSearchParams(location.search).get('reauth') === 'go
 }
 setupNativeApp({ ui: mobileUI, onAuthLink: handleAuthLink, onResume: async () => {
     mobileUI.refreshCalendar();
+    const connection = resumeConnection();
     await refreshDeviceTimeFormat();
-    await checkAccount();
-    await flushNotebook();
     reminderEngine.refresh();
-    refreshCloud();
+    await Promise.all([checkAccount(), connection]);
 } }).catch(() => { mobileUI?.showMessage(t('Не удалось подключить функции Android. Закройте и снова откройте приложение.')); });
 
 if (!isNativeApp() && 'serviceWorker' in navigator) {
@@ -1140,7 +1167,15 @@ if (!isNativeApp() && 'serviceWorker' in navigator) {
         }).catch(() => mobileUI?.setOfflineReady(false));
     });
 } else if (isNativeApp()) mobileUI.setOfflineReady(true);
-window.addEventListener('online', () => { if (ready) refreshCloud(); });
+window.addEventListener('online', resumeConnection);
+// A Wi-Fi / cellular handoff can leave navigator.onLine true throughout.
+let route = navigator.connection?.type;
+navigator.connection?.addEventListener?.('change', () => {
+    const next = navigator.connection.type;
+    if (route === next) return;
+    route = next;
+    if (next !== 'none') resumeConnection();
+});
 
 // Public documents open outside the native notebook and never replace its state.
 document.addEventListener('click', event => {

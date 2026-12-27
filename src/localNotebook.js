@@ -48,7 +48,10 @@ export function normalizeNotebook(state) {
 export function readLocalNotebook(id) {
     const raw = localStorage.getItem(prefix + id);
     observed.set(id, raw);
-    if (!raw) return null;
+    return raw ? decodeLocalNotebook(raw) : null;
+}
+
+export function decodeLocalNotebook(raw) {
     const snapshot = JSON.parse(raw);
     if (snapshot.schemaVersion !== LOCAL_SCHEMA_VERSION || !Number.isSafeInteger(snapshot.revision) || snapshot.revision < 0 || typeof snapshot.dirty !== 'boolean') {
         throw new Error('Unsupported local notebook format; existing data has been retained.');

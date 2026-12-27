@@ -394,6 +394,82 @@ function listFixture() {
  const seed = [['sb-ihvwqqvndmwtislvgamd-auth-token', JSON.stringify({ access_token: jwt, refresh_token: 'test-only', expires_at: exp, expires_in: 86400, token_type: 'bearer', user: { id, email: 'test@example.com', aud: 'authenticated', role: 'authenticated' } })], [cacheKey, JSON.stringify({ schemaVersion: 1, state, revision: 0, dirty: false, savedAt: new Date().toISOString() })]];
  return { seed, state, date };
 }
+test('0.5.3: switching types preserves completion and exposes only applicable actions', async t => {
+ const { d, disk, click, input } = await editFixture(t);
+ click('[data-view="done"]'); click('[data-open="done"]');
+ click('[data-type="note"]');
+ assert.ok(d.querySelector('[data-complete]').hidden);
+ click('[data-type="task"]');
+ const restored = disk().state.todos.home.find(entry => entry.id === 'done');
+ assert.equal(restored.checked, true);
+ assert.equal(restored.completedAt, '2026-01-01T10:00:00Z');
+ input('#mn-text', 'Завтра в 15:00');
+ assert.ok(d.querySelector('[data-accept-reminder]').hidden);
+ assert.ok(d.querySelector('.mn-reminder-form').hidden);
+ click('[data-complete]');
+ assert.equal(disk().state.todos.home.find(entry => entry.id === 'done').checked, false);
+ click('[data-view="all"]'); click('[data-open="n"]'); click('[data-type="task"]');
+ assert.equal(d.querySelector('[data-complete]').hidden, false);
+ assert.equal(d.querySelector('[data-complete]').textContent, 'Выполнить задачу');
+});
+test('0.5.3: partial years do not autosave, clearing the time preserves date and reminder', async t => {
+ const { d, disk, click, input, date } = await editFixture(t);
+ click('[data-view="all"]'); click('[data-open="a"]');
+ for (const invalid of ['0202-12-27', '20266-01-01']) {
+  input('#mn-date', invalid); click('[data-save]');
+  assert.equal(d.activeElement.id, 'mn-date');
+  assert.equal(disk().state.todos.home[0].date, date(-1));
+ }
+ input('#mn-date', date(2)); click('[data-clear-time]');
+ const entry = disk().state.todos.home[0];
+ assert.equal(entry.date, date(2)); assert.equal(entry.time, ''); assert.equal(entry.reminder.mode, 'at');
+ click('[data-save]'); click('[data-open="n"]');
+ input('#mn-reminder-date', '0202-12-27'); click('[data-save]');
+ assert.equal(d.activeElement.id, 'mn-reminder-date');
+ assert.equal(disk().state.notes[0].reminder.date, '2099-01-01');
+});
+test('0.5.3: legacy short years remain editable under deadline sorting', async t => {
+ const f = listFixture(), seed = f.seed.find(([key]) => key === cacheKey);
+ const saved = JSON.parse(seed[1]);
+ saved.state.todos.home[0].date = '0202-12-27';
+ seed[1] = JSON.stringify(saved);
+ const dom = boot(f.seed), w = dom.window, d = w.document;
+ t.after(() => w.close());
+ await ready(dom);
+ d.querySelector('[data-view="all"]').click();
+ const sort = d.querySelector('[data-list-sort]');
+ sort.value = 'deadline'; sort.dispatchEvent(new w.Event('change', { bubbles: true }));
+ d.querySelector('[data-open="a"]').click();
+ d.querySelector('[data-date="today"]').click(); d.querySelector('[data-save]').click();
+ assert.equal(JSON.parse(w.localStorage.getItem(cacheKey)).state.todos.home[0].date, f.date(0));
+});
+test('0.5.3: selection and completion keep keyboard focus inside the list', async t => {
+ const { d, click } = await editFixture(t);
+ click('[data-view="all"]'); click('[data-selection-toggle]'); click('[data-select="a"]');
+ assert.equal(d.activeElement.dataset.select, 'a');
+ click('[data-selection-toggle]'); click('[data-check="a"]');
+ assert.ok(d.activeElement.matches('[data-check]'));
+});
+test('0.5.3: failed first download retries once on reconnect without a cached notebook', async t => {
+ const f = listFixture();
+ let calls = 0;
+ const dom = boot(f.seed.filter(([key]) => key !== cacheKey), false, async url => {
+  if (!String(url).includes('/rest/v1/notebooks')) throw new TypeError('Network unavailable');
+  if (String(url).includes('select=revision')) return Response.json({ revision: 1 });
+  if (++calls === 1) return Response.json({ message: 'Unavailable' }, { status: 503 });
+  return Response.json([{ ...f.state, user_id: id, revision: 1 }]);
+ });
+ const w = dom.window;
+ t.after(() => w.close());
+ Object.defineProperty(w.document, 'hidden', { value: false });
+ for (let i = 0; i < 30 && w.document.querySelector('.auth-retry').hidden; i++) await wait();
+ assert.equal(w.document.querySelector('.auth-retry').hidden, false);
+ w.dispatchEvent(new w.Event('online')); w.dispatchEvent(new w.Event('online'));
+ await ready(dom);
+ assert.equal(calls, 2);
+ assert.equal(JSON.parse(w.localStorage.getItem(cacheKey)).state.notes[0].title, f.state.notes[0].title);
+});
+
 test('0.5.0: Today counts planned tasks, updates on completion and undo, and ignores filters', async t => {
  const { d, click, input } = await editFixture(t);
  const progress = () => d.querySelector('.mn-progress progress');
@@ -711,7 +787,7 @@ test('draft recovery is visible after restart, discard is reversible and storage
   assert.equal(dom.window.localStorage.getItem(draftKey), null);
   assert.equal(d.querySelector('[data-continue-draft]'), null);
   assert.ok(JSON.parse(dom.window.localStorage.getItem(cacheKey)).state.notes.some(n => n.title === draft.text));
-  d.querySelector('[data-view="settings"]').click(); assert.match(d.querySelector('.mn-main').textContent, /версия 0\.5\.2/);
+  d.querySelector('[data-view="settings"]').click(); assert.match(d.querySelector('.mn-main').textContent, /версия 0\.5\.3/);
  } finally { dom.window.close(); }
 });
 test('notification permissions are shown only after choosing a reminder and return when needed', async () => {
@@ -1119,7 +1195,7 @@ test('public documents are grouped in settings and privacy is available before l
   const links = [...d.querySelectorAll('.mn-about-links a')];
   assert.deepEqual(links.map(a => new URL(a.href).pathname), ['/privacy.html', '/support.html', '/delete-account.html']);
   assert.ok(links.every(a => a.target === '_blank' && a.rel.includes('noopener')));
-  assert.equal(d.querySelector('.mn-version').textContent, 'TO-DO Personal · версия 0.5.2');
+  assert.equal(d.querySelector('.mn-version').textContent, 'TO-DO Personal · версия 0.5.3');
  } finally { dom.window.close(); }
 });
 

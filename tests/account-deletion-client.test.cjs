@@ -23,6 +23,16 @@ test('account changes during session lookup block deletion; invocation binds the
  client.functions.invoke = async () => ({data:{code:'unexpected'}});
  await assert.rejects(m.requestAccountDeletion(client,'a',()=>current), /deletion_unconfirmed/);
 });
+test('Android journal cleanup retains the deletion marker on failure and isolates other accounts', async () => {
+ const { m } = await moduleFixture();
+ const s = storage([['todo-personal:journal-version:a', '9'], ['todo-personal:journal-version:b', '7']]);
+ assert.equal(await m.clearDeletedAccount(s, 'a', async () => { throw Error('disk'); }), false);
+ assert.equal(m.isAccountDeleted(s, 'a'), true);
+ assert.equal(await m.clearDeletedAccount(s, 'a', async id => assert.equal(id, 'a')), true);
+ assert.equal(m.isAccountDeleted(s, 'a'), false);
+ assert.equal(s.getItem('todo-personal:journal-version:a'), null);
+ assert.equal(s.getItem('todo-personal:journal-version:b'), '7');
+});
 test('interrupted cleanup retries at startup and preserves a different account session', async () => {
  const { m, authKey } = await moduleFixture();
  const s=storage([[authKey,JSON.stringify({user:{id:'b'}})],['todo-personal:local:a','PRIVATE'],['todo-personal:local:b','KEEP']]);

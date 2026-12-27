@@ -1,8 +1,14 @@
 # TO-DO Personal: current capabilities
 
-Current Android baseline: **0.5.2**, versionCode **56**. This document describes the current application; version-specific release notes describe historical changes.
+Current Android baseline: **0.5.3**, versionCode **57**. This document describes the current application; version-specific release notes describe historical changes.
 
 The web app is https://todo.m1strell.com/ . The optional preview at https://todo.m1strell.com/mobile-preview/ uses the same interface and colour palette. Account-scoped local data belongs to the browser origin; a different URL path is not a separate account-storage boundary. Android packages the web interface with Capacitor and native extensions generated from locked dependencies.
+
+## Android persistence in 0.5.3
+
+WebView can stop before its localStorage changes reach disk. Android keeps one additional account-scoped IndexedDB record containing the latest snapshot and editor drafts. Writes request strict durability and the editor closes after the transaction completes. If the transaction aborts, Save stays available and retries the same entry. While typing, changes are queued without waiting for a network request. A process kill before a transaction commits can still interrupt the latest input.
+
+The writer lock covers recovery. The journal sequence is stored after updating the local snapshot and draft keys. A newer journal entry repairs older Web Storage on the next launch, retaining the cloud revision and pending flag. Recovery never replaces a higher cloud revision. Account deletion removes the journal and its sequence, with the existing cleanup marker retained on failure. Browser storage and the server schema are unchanged.
 
 ## Implemented
 

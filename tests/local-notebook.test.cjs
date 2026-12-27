@@ -116,6 +116,46 @@ test('legacy migration preserves multilingual content, projects and completion',
     assert.equal(state.notes[0].id, undefined);
 });
 
+test('a lost upload acknowledgement is reconciled without a duplicate or false conflict', async () => {
+    for (const editAgain of [false, true]) {
+        const f = fixture(), { store } = await f.load();
+        f.accounts.set('a', { ...empty(), revision: 4 });
+        await store.openNotebook('a');
+        store.savePart('notes', [{ id: 'one', title: 'First edit' }]);
+        const sent = json(store.getDraft());
+        f.online = false;
+        assert.equal(await store.flushNotebook(), false);
+        // Model the database committing the conditional PATCH just before disconnection.
+        f.accounts.set('a', { ...sent, revision: 5 });
+        if (editAgain) store.savePart('notes', [{ id: 'one', title: 'Second edit' }]);
+        f.online = true;
+        await f.listeners.get('online')();
+        assert.equal(store.getSyncDetails().phase, 'synced');
+        assert.equal(f.accounts.get('a').revision, editAgain ? 6 : 5);
+        assert.equal(f.accounts.get('a').notes[0].title, editAgain ? 'Second edit' : 'First edit');
+        assert.equal(f.accounts.get('a').notes.length, 1);
+    }
+});
+test('rate limits survive more typing, periodic polling and network changes', async () => {
+    const f = fixture(), { store } = await f.load();
+    f.accounts.set('a', { ...empty(), revision: 0 });
+    await store.openNotebook('a');
+    f.failure = { status: 429, error: { message: 'slow down' } };
+    store.savePart('notes', [{ id: 'one', title: 'First' }]);
+    await store.flushNotebook();
+    const before = f.requests;
+    store.savePart('notes', [{ id: 'one', title: 'Changed' }]);
+    await store.flushNotebook({ background: true });
+    await f.listeners.get('online')();
+    assert.equal(f.requests, before);
+    const retry = [...f.timers.values()].find(timer => timer.delay >= 60000);
+    assert.ok(retry);
+    f.failure = null;
+    retry.fn();
+    await store.flushNotebook();
+    assert.equal(f.accounts.get('a').notes[0].title, 'Changed');
+});
+
 test('new IDs are unique and duplicate legacy IDs are repaired', async () => {
     const { local } = await fixture().load();
     assert.notEqual(local.createEntryId(), local.createEntryId());

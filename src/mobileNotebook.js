@@ -1,3 +1,5 @@
+import { checkpoint } from './androidJournal.js';
+import { validCalendarDate } from './calendarDate.js';
 import { icon } from './notebookIcons.js';
 import { resetFrame, resetFields, resetSave, resetNote, resetSuccess, toggleResetEye } from './passwordResetView.js';
 import { emailNoticeCopy } from './emailNotice.js';
@@ -42,7 +44,7 @@ export function dayProgress(records, day = localDateString()) {
     return { completed, total };
 }
 
-export function saveEntry(todos, notes, fields, previous = null) {
+export function saveEntry(todos, notes, fields, previous = null, original = null) {
     const id = previous?.entry.id || createEntryId();
     const stamp = new Date().toISOString();
     const common = { ...(previous?.entry || {}), id, date: fields.date || '', time: fields.date ? fields.time || '' : '', today: !fields.date && Boolean(fields.today), deadlineDismissed: fields.deadlineDismissed || '', deadlineAnchor: fields.deadlineAnchor || previous?.entry.deadlineAnchor || null, createdAt: previous?.entry.createdAt || previous?.entry.updatedAt || stamp, pinned: fields.pinned === undefined ? Boolean(previous?.entry.pinned) : Boolean(fields.pinned), updatedAt: stamp };
@@ -58,8 +60,10 @@ export function saveEntry(todos, notes, fields, previous = null) {
         const index = notes.findIndex(item => item.id === id);
         if (index < 0) notes.unshift(entry); else notes[index] = entry;
     } else {
-        const project = previous?.type === 'task' ? previous.project : 'home';
-        entry = { ...common, name: fields.text, details: fields.details || '', project, priority: previous?.entry.priority || 'low', checked: Boolean(previous?.type === 'task' && previous.entry.checked) };
+        const task = previous?.type === 'task' ? previous : original?.type === 'task' && original.entry.id === id ? original : null;
+        const project = task?.project || 'home';
+        entry = { ...common, name: fields.text, details: fields.details || '', project, priority: previous?.entry.priority || 'low', checked: Boolean(task?.entry.checked) };
+        if (entry.checked) entry.completedAt = task.entry.completedAt;
         delete entry.title; delete entry.text;
         const index = todos[project].findIndex(item => item.id === id);
         if (index < 0) todos[project].push(entry); else todos[project][index] = entry;
@@ -86,8 +90,8 @@ export function createMobileNotebook({ root, todos, notes, persist, logout, reau
     shell.setAttribute('aria-label', t('Мобильный блокнот'));
     const sectionButton = key => `<button data-view="${key}" type="button">${icon(key, 22)}<span></span></button>`;
     shell.innerHTML = ui`<header class="mn-header"><span class="mn-logo">// TO-DO</span><button type="button" class="mn-status" data-sync-open aria-label="Открыть состояние сохранения"></button></header>
-        <main class="mn-main"></main>
         <div class="mn-message" role="status" aria-live="polite"></div>
+        <main class="mn-main"></main>
         <nav class="mn-nav" aria-label="Разделы блокнота">
             ${sectionButton('today')}${sectionButton('all')}
             <button class="mn-add" type="button" aria-label="Создать запись">${icon('plus', 27)}<span></span></button>
@@ -138,6 +142,7 @@ export function createMobileNotebook({ root, todos, notes, persist, logout, reau
         const navBox = nav.getBoundingClientRect();
         let bottom = nav.hidden || navBox.right <= box.left ? window.innerHeight : navBox.top;
         for (const overlay of [add, message]) {
+            if (overlay === message && selecting && window.innerHeight <= 500) continue;
             const rect = overlay.getBoundingClientRect();
             if (rect.height && rect.right > box.left && rect.left < box.right) bottom = Math.min(bottom, rect.top);
         }
@@ -172,16 +177,33 @@ export function createMobileNotebook({ root, todos, notes, persist, logout, reau
         }, 15000);
     }
     message.addEventListener('focusout', scheduleUndoExpiry);
+    function completedTask() {
+        const original = originalEntry?.[0];
+        return type === 'task' && original?.type === 'task' && Boolean(original.entry.checked);
+    }
+    function invalidDateInput() {
+        return [...main.querySelectorAll('input[type="date"]')].find(input => {
+            if (input.name === 'reminderDate' && (completedTask() || main.querySelector('[name="reminderMode"]').value !== 'custom')) return false;
+            return input.validity.badInput || (input.value && !validCalendarDate(input.value));
+        });
+    }
     function fields() {
         return { type, pinned: main.querySelector('[name="pinned"]').checked, text: main.querySelector('[name="text"]').value, details: main.querySelector('[name="details"]').value, date: main.querySelector('[name="date"]').value, time: main.querySelector('[name="time"]').value, today: main.querySelector('[name="today"]').checked, deadlineDismissed: dismissedDeadline, deadlineAnchor,
-            reminder: normalizeReminder({ mode: main.querySelector('[name="reminderMode"]').value, date: main.querySelector('[name="reminderDate"]').value, time: main.querySelector('[name="reminderTime"]').value }) };
+            reminder: normalizeReminder(completedTask() ? null : { mode: main.querySelector('[name="reminderMode"]').value, date: main.querySelector('[name="reminderDate"]').value, time: main.querySelector('[name="reminderTime"]').value }) };
     }
+    let closing = null;
     function stashDraft() {
-        if (!editor || !account) return;
+        if (!editor || !account || closing) return;
         try {
             const value = fields();
+            // Browsers report an unfinished year as an empty value. Keep the saved
+            // deadline in the recoverable draft until the user finishes typing.
+            if (editingId && main.querySelector('[name="date"]').validity.badInput) {
+                value.date = find(editingId)?.entry.date || '';
+            }
             if (!creating && editingId && JSON.stringify(value) === savedEditorFingerprint) {
                 localStorage.removeItem(draftKey(editingId));
+                checkpoint(account);
                 draftSafe = true;
                 return;
             }
@@ -191,6 +213,7 @@ export function createMobileNotebook({ root, todos, notes, persist, logout, reau
                 if (orphanDraftId) { try { localStorage.removeItem(draftKey(orphanDraftId)); orphanDraftId = null; } catch (_) { /* Both safe copies remain. */ } }
             }
             else localStorage.removeItem(draftKey());
+            checkpoint(account);
             draftSafe = true;
         } catch (_) { draftSafe = false; say(t('Не удалось сохранить черновик. Не закрывайте приложение.')); }
     }
@@ -203,6 +226,7 @@ export function createMobileNotebook({ root, todos, notes, persist, logout, reau
     function renderDraft() {
         const slot = main.querySelector('.mn-draft-slot');
         if (!slot) return;
+        if (view === 'done' || selecting) { slot.replaceChildren(); return; }
         let draft = readDraft(), id = null;
         if (!draft) {
             const prefix = `todo-personal:entry-edit-draft:${account}:`;
@@ -214,7 +238,7 @@ export function createMobileNotebook({ root, todos, notes, persist, logout, reau
         const saved = id && find(id);
         const savedTitle = saved && (saved.type === 'task' ? saved.entry.name : saved.entry.title || saved.entry.text);
         const preview = text => escape(Array.from(String(text)).slice(0, 100).join(''));
-        slot.innerHTML = draft ? ui`<aside class="mn-draft-panel" aria-label="Несохранённая запись"><h2>${saved ? t('Незавершённые изменения записи') : t('Продолжить черновик')}</h2>${saved ? `<p dir="auto">${preview(savedTitle)}</p>` : ''}<p dir="auto">${preview(draft.text.trim() || draft.details.trim() || t(saved ? 'Текст в черновике очищен. Сохранённая запись остаётся в блокноте.' : 'Текст в черновике очищен.'))}</p><p>${id && !saved ? t('Исходная запись удалена. Черновик сохранён на этом устройстве; его можно сохранить как новую запись.') : saved ? t('Изменения сохранены на этом устройстве. Можно продолжить правки или удалить черновик и оставить сохранённую запись.') : t('Текст сохранён на этом устройстве. Завершите запись, чтобы добавить её в блокнот.')}</p><div><button type="button" class="mn-primary" data-continue-draft="${escape(id || '')}">Продолжить</button><button type="button" class="mn-secondary" data-discard-draft="${escape(id || '')}">${saved ? t('Отменить незавершённые правки') : t('Удалить черновик')}</button></div></aside>` : '';
+        slot.innerHTML = draft ? ui`<aside class="mn-draft-panel" aria-label="Несохранённая запись"><h2>${saved ? t('Незавершённые изменения записи') : t('Продолжить черновик')}</h2>${saved ? `<p dir="auto">${preview(savedTitle)}</p>` : ''}<p dir="auto">${preview(draft.text.trim() || draft.details.trim() || t(saved ? 'Текст в черновике очищен. Сохранённая запись остаётся в блокноте.' : 'Текст в черновике очищен.'))}</p><details ${id && !saved ? 'open' : ''}><summary>Подробнее</summary><p>${id && !saved ? t('Исходная запись удалена. Черновик сохранён на этом устройстве; его можно сохранить как новую запись.') : saved ? t('Изменения сохранены на этом устройстве. Можно продолжить правки или удалить черновик и оставить сохранённую запись.') : t('Текст сохранён на этом устройстве. Завершите запись, чтобы добавить её в блокнот.')}</p></details><div><button type="button" class="mn-primary" data-continue-draft="${escape(id || '')}">Продолжить</button><button type="button" class="mn-secondary" data-discard-draft="${escape(id || '')}">${saved ? t('Отменить незавершённые правки') : t('Удалить черновик')}</button></div></aside>` : '';
     }
     function card({ entry, type: kind, project }) {
         const text = kind === 'task' ? entry.name : entry.title || entry.text;
@@ -300,7 +324,7 @@ export function createMobileNotebook({ root, todos, notes, persist, logout, reau
                 }
                 const formatDay = new Intl.DateTimeFormat(getLanguage(), { day: 'numeric', month: 'long', year: 'numeric' });
                 for (const [day, list] of buckets) {
-                    const label = day ? formatDay.format(new Date(day + 'T12:00:00')) : t(listSort === 'deadline' ? 'Без срока' : 'Дата неизвестна');
+                    const label = validCalendarDate(day) ? formatDay.format(new Date(day + 'T12:00:00')) : t(listSort === 'deadline' ? 'Без срока' : 'Дата неизвестна');
                     html += group(label, list);
                 }
             } else if (regular.length) html += `<div class="mn-items">${regular.map(card).join('')}</div>`;
@@ -382,7 +406,7 @@ export function createMobileNotebook({ root, todos, notes, persist, logout, reau
                 if (group.open) settingsGroupsOpen.add(group.dataset.settingsGroup);
                 else settingsGroupsOpen.delete(group.dataset.settingsGroup);
             }
-            main.innerHTML = ui`<h1>Настройки</h1><section class="mn-setting"><h2>Аккаунт</h2><p>${escape(getAccount() || '')}</p><button class="mn-secondary" type="button" data-logout>Выйти</button>${reauthButton()}<button class="mn-secondary mn-danger" type="button" data-delete-account>Удалить аккаунт</button></section>${languageSettings()}${timeSettings()}${reminderSettings()}${webPushSettings()}<section class="mn-setting"><h2>Подсказки сроков</h2><label class="mn-pin"><input type="checkbox" data-smart-dates ${smartDates ? 'checked' : ''}>Предлагать дату и время из текста</label><p>Напишите, например, «завтра в 18:00». Блокнот предложит срок — применить его можно одним нажатием.</p><details><summary>Какие языки поддерживаются?</summary><p>Поддерживаются основные выражения на русском, английском, немецком, итальянском, испанском, китайском, японском, французском, португальском и корейском. Например: «завтра в 18:00» или «tomorrow at 6 pm». Текст записи сохраняется целиком. Напоминание выбирается отдельно.</p></details></section>${syncSettings()}<section class="mn-setting"><h2>О приложении</h2><p class="mn-version">TO-DO Personal · версия 0.5.2</p><nav class="mn-about-links" aria-label="Информация о приложении"><a data-public-page href="https://todo.m1strell.com/privacy.html#${getLanguage()}" target="_blank" rel="noopener noreferrer"><span>Политика конфиденциальности</span><span aria-hidden="true">›</span></a><a data-public-page href="https://todo.m1strell.com/support.html#${getLanguage()}" target="_blank" rel="noopener noreferrer"><span>Связаться с поддержкой</span><span aria-hidden="true">›</span></a><a data-public-page href="https://todo.m1strell.com/delete-account.html#${getLanguage()}" target="_blank" rel="noopener noreferrer"><span>Удаление без приложения</span><span aria-hidden="true">›</span></a></nav></section>`;
+            main.innerHTML = ui`<h1>Настройки</h1><section class="mn-setting"><h2>Аккаунт</h2><p>${escape(getAccount() || '')}</p><button class="mn-secondary" type="button" data-logout>Выйти</button>${reauthButton()}<button class="mn-secondary mn-danger" type="button" data-delete-account>Удалить аккаунт</button></section>${languageSettings()}${timeSettings()}${reminderSettings()}${webPushSettings()}<section class="mn-setting"><h2>Подсказки сроков</h2><label class="mn-pin"><input type="checkbox" data-smart-dates ${smartDates ? 'checked' : ''}>Предлагать дату и время из текста</label><p>Напишите, например, «завтра в 18:00». Блокнот предложит срок — применить его можно одним нажатием.</p><details><summary>Какие языки поддерживаются?</summary><p>Поддерживаются основные выражения на русском, английском, немецком, итальянском, испанском, китайском, японском, французском, португальском и корейском. Например: «завтра в 18:00» или «tomorrow at 6 pm». Текст записи сохраняется целиком. Напоминание выбирается отдельно.</p></details></section>${syncSettings()}<section class="mn-setting"><h2>О приложении</h2><p class="mn-version">TO-DO Personal · версия 0.5.3</p><nav class="mn-about-links" aria-label="Информация о приложении"><a data-public-page href="https://todo.m1strell.com/privacy.html#${getLanguage()}" target="_blank" rel="noopener noreferrer"><span>Политика конфиденциальности</span><span aria-hidden="true">›</span></a><a data-public-page href="https://todo.m1strell.com/support.html#${getLanguage()}" target="_blank" rel="noopener noreferrer"><span>Связаться с поддержкой</span><span aria-hidden="true">›</span></a><a data-public-page href="https://todo.m1strell.com/delete-account.html#${getLanguage()}" target="_blank" rel="noopener noreferrer"><span>Удаление без приложения</span><span aria-hidden="true">›</span></a></nav></section>`;
             groupSettings();
             return;
         }
@@ -472,8 +496,9 @@ export function createMobileNotebook({ root, todos, notes, persist, logout, reau
         if (pendingRemoval && (pendingRemoval.length !== selected.size || pendingRemoval.some(c => !selected.has(c.entry.id)))) pendingRemoval = null;
         if (pendingRemoval) { area.innerHTML = ui`<section class="mn-bulk-panel" role="alert"><p>Удалить выбранные записи (${pendingRemoval.length})?</p><p>Их напоминания также будут отменены.</p><div><button type="button" class="mn-secondary" data-cancel-removal>Отмена</button><button type="button" class="mn-primary mn-danger" data-confirm-removal>Удалить выбранные</button></div></section>`; return; }
         if (!selecting) { area.innerHTML = ui`<p class="mn-result-count">Записей: ${found.length}</p>`; return; }
+        const expanded = area.querySelector('.mn-bulk-actions')?.open ?? Boolean(editorMedia?.matches && window.innerHeight > 650);
         const tasks = found.filter(r => selected.has(r.entry.id) && r.type === 'task').length;
-        area.innerHTML = ui`<section class="mn-bulk-panel" aria-label="Действия с выбранными записями"><p role="status">Выбрано: ${selected.size}</p><div><button type="button" class="mn-secondary" data-select-visible ${found.length ? '' : 'disabled'}>${selected.size === found.length && found.length ? t('Снять выбор') : t('Выбрать все найденные')}</button>${view === 'done' ? ui`<button type="button" class="mn-primary" data-bulk="restore" ${tasks ? '' : 'disabled'}>Вернуть задачи в активные (${tasks})</button>` : ui`<button type="button" class="mn-primary" data-bulk="complete" ${tasks ? '' : 'disabled'}>Выполнить задачи (${tasks})</button><button type="button" class="mn-secondary" data-bulk="tomorrow" ${selected.size ? '' : 'disabled'}>Перенести на завтра</button>`}<button type="button" class="mn-secondary mn-danger" data-bulk="delete" ${selected.size ? '' : 'disabled'}>Удалить выбранные (${selected.size})</button></div><details class="mn-bulk-help"><summary>Что изменится?</summary><p>${view === 'done' ? t('Вернутся только выбранные задачи. Напоминания можно включить в каждой записи.') : t('Выполнение относится только к задачам и отменяет их напоминания. Перенос меняет срок задач и заметок, сохраняя время. Напоминания «В срок» и «За…» следуют за сроком; выбранные отдельно остаются на своей дате.')}</p></details></section>`;
+        area.innerHTML = ui`<section class="mn-bulk-panel" aria-label="Действия с выбранными записями"><details class="mn-bulk-actions" ${expanded ? 'open' : ''}><summary><span role="status">Выбрано: ${selected.size}</span><span>${t('Действия')}</span></summary><div><button type="button" class="mn-secondary" data-select-visible ${found.length ? '' : 'disabled'}>${selected.size === found.length && found.length ? t('Снять выбор') : t('Выбрать все найденные')}</button>${view === 'done' ? ui`<button type="button" class="mn-primary" data-bulk="restore" ${tasks ? '' : 'disabled'}>Вернуть задачи в активные (${tasks})</button>` : ui`<button type="button" class="mn-primary" data-bulk="complete" ${tasks ? '' : 'disabled'}>Выполнить задачи (${tasks})</button><button type="button" class="mn-secondary" data-bulk="tomorrow" ${selected.size ? '' : 'disabled'}>Перенести на завтра</button>`}<button type="button" class="mn-secondary mn-danger" data-bulk="delete" ${selected.size ? '' : 'disabled'}>Удалить выбранные (${selected.size})</button></div><details class="mn-bulk-help"><summary>Что изменится?</summary><p>${view === 'done' ? t('Вернутся только выбранные задачи. Напоминания можно включить в каждой записи.') : t('Выполнение относится только к задачам и отменяет их напоминания. Перенос меняет срок задач и заметок, сохраняя время. Напоминания «В срок» и «За…» следуют за сроком; выбранные отдельно остаются на своей дате.')}</p></details></details></section>`;
     }
     function clearSelection() { pendingRemoval = null; selecting = false; selected.clear(); }
     function deleteSelection() {
@@ -530,9 +555,11 @@ export function createMobileNotebook({ root, todos, notes, persist, logout, reau
         const label = (syncDetails && !syncDetails.localSaved ? info.title : short ? t(short) : info.title) + ' ›';
         if (status.textContent !== label) status.textContent = label;
         status.title = info.title;
+        status.setAttribute('aria-description', info.title);
         status.dataset.warning = String(info.warning);
         status.dataset.state = info.warning ? 'warning' : syncDetails?.phase === 'synced' && !syncDetails.dirty ? 'confirmed' : syncDetails?.phase === 'syncing' ? 'uploading' : 'local';
 
+        syncNotice.classList.toggle('mn-duplicate-offline', syncDetails?.phase === 'offline' && syncDetails.localSaved && !syncDetails.conflict);
         syncNotice.hidden = !info.warning || !syncDetails;
         const noticeKey = `${info.title}|${info.explanation}|${Boolean(syncDetails?.conflict)}`;
         if (syncNotice.dataset.key === noticeKey) return;
@@ -601,7 +628,7 @@ export function createMobileNotebook({ root, todos, notes, persist, logout, reau
         type = draft?.type || previous?.type || 'task';
         dismissedDeadline = entry?.deadlineDismissed || draft?.deadlineDismissed || '';
         nav.hidden = true; add.hidden = true;
-        main.innerHTML = ui`<div class="mn-editor-header"><button type="button" class="mn-back" data-back>${icon('back', 19)} Назад</button><button type="button" class="mn-primary" data-save>Сохранить</button></div><h1>${previous ? t('Запись') : t('Новая запись')}</h1>${draft ? t('<p class="mn-draft-restored">Черновик восстановлен. Нажмите «Сохранить», когда закончите.</p>') : ''}<div class="mn-types">${[['task', t('Задача')], ['note', t('Заметка')]].map(([value, label]) => `<button type="button" data-type="${value}" aria-pressed="${type === value}">${icon(value === 'task' ? 'done' : 'note', 18)} ${label}</button>`).join('')}</div><p class="mn-type-help">${type === 'task' ? t('Можно отметить выполненной.') : t('Для мыслей и информации.')}</p><label class="mn-sr" for="mn-text">Что записать?</label><textarea class="mn-input mn-text" id="mn-text" name="text" dir="auto" placeholder="Запишите мысль или задачу">${escape(text)}</textarea><aside class="mn-suggestion" aria-label="Предложенный срок" aria-live="polite" hidden></aside><label class="mn-sr" for="mn-details">Подробности</label><textarea class="mn-input" id="mn-details" name="details" dir="auto" placeholder="Подробности">${escape(details)}</textarea><label class="mn-entry-pin mn-switch">${icon('pin', 19)}<input type="checkbox" role="switch" name="pinned" ${(entry?.pinned ?? draft?.pinned) ? 'checked' : ''}><span>Закрепить сверху</span></label><label for="mn-date">Срок · необязательно</label><div class="mn-date-fields"><input class="mn-input" type="date" id="mn-date" name="date" value="${escape(entry?.date || draft?.date || '')}">${timeInput('time', entry?.time || draft?.time || '', t('Время срока'), getLanguage())}</div><div class="mn-filters"><button type="button" data-date="today">Сегодня</button><button type="button" data-date="tomorrow">Завтра</button><button type="button" data-date="none">Без срока</button></div><p class="mn-deadline-help"></p><label class="mn-pin mn-switch">${icon('today', 19)}<input type="checkbox" role="switch" name="today" ${(entry ? (entry.today ?? (previous?.project === 'today')) : draft?.today) ? 'checked' : ''}>Также показать в «Сегодня» без срока</label><section class="mn-reminder-form"><h2>Напоминание</h2><label for="mn-reminder-mode">Когда напомнить?</label><select class="mn-input" id="mn-reminder-mode" name="reminderMode">${REMINDER_OPTIONS.map(([value, label]) => `<option value="${value}" ${reminder.mode === value ? 'selected' : ''}>${t(label)}</option>`).join('')}</select><div class="mn-reminder-custom" hidden><label for="mn-reminder-date">Дата напоминания</label><div class="mn-date-fields"><input class="mn-input" type="date" id="mn-reminder-date" name="reminderDate" value="${escape(reminder.date)}">${timeInput('reminderTime', reminder.time, t('Время напоминания'), getLanguage())}</div></div><p class="mn-reminder-preview" aria-live="polite"></p><p class="mn-reminder-device"></p><button type="button" class="mn-secondary" data-enable-reminders>Включить напоминания на этом устройстве</button></section>${previous?.type === 'task' ? `<button type="button" class="mn-secondary" data-complete="${escape(id)}">${entry.checked ? t('Вернуть в активные') : t('Выполнить задачу')}</button>` : ''}${previous ? ui`<button type="button" class="mn-delete" data-delete="${escape(id)}">Удалить запись</button>` : ''}`;
+        main.innerHTML = ui`<div class="mn-editor-header"><button type="button" class="mn-back" data-back>${icon('back', 19)} Назад</button><button type="button" class="mn-primary" data-save>Сохранить</button></div><h1>${previous ? t('Запись') : t('Новая запись')}</h1>${draft ? t('<p class="mn-draft-restored">Черновик восстановлен. Нажмите «Сохранить», когда закончите.</p>') : ''}<div class="mn-types">${[['task', t('Задача')], ['note', t('Заметка')]].map(([value, label]) => `<button type="button" data-type="${value}" aria-pressed="${type === value}">${icon(value === 'task' ? 'done' : 'note', 18)} ${label}</button>`).join('')}</div><p class="mn-type-help">${type === 'task' ? t('Можно отметить выполненной.') : t('Для мыслей и информации.')}</p><label class="mn-sr" for="mn-text">Что записать?</label><textarea class="mn-input mn-text" id="mn-text" name="text" dir="auto" placeholder="Запишите мысль или задачу">${escape(text)}</textarea><aside class="mn-suggestion" aria-label="Предложенный срок" aria-live="polite" hidden></aside><label class="mn-sr" for="mn-details">Подробности</label><textarea class="mn-input" id="mn-details" name="details" dir="auto" placeholder="Подробности">${escape(details)}</textarea><label class="mn-entry-pin mn-switch">${icon('pin', 19)}<input type="checkbox" role="switch" name="pinned" ${(entry?.pinned ?? draft?.pinned) ? 'checked' : ''}><span>Закрепить сверху</span></label><label for="mn-date">Срок · необязательно</label><div class="mn-date-fields"><input class="mn-input" type="date" min="1000-01-01" max="9999-12-31" id="mn-date" name="date" value="${escape(entry?.date || draft?.date || '')}">${timeInput('time', entry?.time || draft?.time || '', t('Время срока'), getLanguage())}<button type="button" class="mn-secondary" data-clear-time hidden>Без времени</button></div><div class="mn-filters"><button type="button" data-date="today">Сегодня</button><button type="button" data-date="tomorrow">Завтра</button><button type="button" data-date="none">Без срока</button></div><p class="mn-deadline-help"></p><label class="mn-pin mn-switch">${icon('today', 19)}<input type="checkbox" role="switch" name="today" ${(entry ? (entry.today ?? (previous?.project === 'today')) : draft?.today) ? 'checked' : ''}>Также показать в «Сегодня» без срока</label><section class="mn-reminder-form"><h2>Напоминание</h2><label for="mn-reminder-mode">Когда напомнить?</label><select class="mn-input" id="mn-reminder-mode" name="reminderMode">${REMINDER_OPTIONS.map(([value, label]) => `<option value="${value}" ${reminder.mode === value ? 'selected' : ''}>${t(label)}</option>`).join('')}</select><div class="mn-reminder-custom" hidden><label for="mn-reminder-date">Дата напоминания</label><div class="mn-date-fields"><input class="mn-input" type="date" min="1000-01-01" max="9999-12-31" id="mn-reminder-date" name="reminderDate" value="${escape(reminder.date)}">${timeInput('reminderTime', reminder.time, t('Время напоминания'), getLanguage())}</div></div><p class="mn-reminder-preview" aria-live="polite"></p><p class="mn-reminder-device"></p><button type="button" class="mn-secondary" data-enable-reminders>Включить напоминания на этом устройстве</button></section>${previous ? `<button type="button" class="mn-secondary" data-complete="${escape(id)}" ${type === 'task' ? '' : 'hidden'}>${entry.checked ? t('Вернуть в активные') : t('Выполнить задачу')}</button>` : ''}${previous ? ui`<button type="button" class="mn-delete" data-delete="${escape(id)}">Удалить запись</button>` : ''}`;
         scheduleExpanded = Boolean(entry?.date || draft?.date || reminder.mode !== 'none');
         arrangeEditor();
         scrollToY(0);
@@ -629,16 +656,20 @@ export function createMobileNotebook({ root, todos, notes, persist, logout, reau
         const layout = document.createElement('div'); layout.className = 'mn-editor-layout';
         const textLabel = main.querySelector('label[for="mn-text"]'); textLabel.before(layout);
         const pad = document.createElement('div'); pad.className = 'mn-pad';
-        pad.append(textLabel, main.querySelector('#mn-text'), main.querySelector('label[for="mn-details"]'), main.querySelector('#mn-details'));
+        pad.append(textLabel, main.querySelector('#mn-text'), main.querySelector('.mn-suggestion'), main.querySelector('label[for="mn-details"]'), main.querySelector('#mn-details'));
         const quick = document.createElement('div'); quick.className = 'mn-quick';
         quick.innerHTML = ui`<label class="mn-switch" hidden>${icon('bell', 19)}Напомнить за 15 минут<input type="checkbox" role="switch" data-quick-reminder></label>`;
         quick.append(main.querySelector('.mn-entry-pin'));
-        writing.append(pad, main.querySelector('.mn-suggestion'), quick);
+        writing.append(pad, quick);
         const schedule = document.createElement('section'); schedule.className = 'mn-editor-schedule';
         schedule.innerHTML = `<h2><button type="button" data-editor-schedule aria-expanded="false" aria-controls="mn-editor-schedule-body">${icon('today', 18)}${t('Срок и напоминание')}<span class="mn-schedule-summary"></span></button></h2><div id="mn-editor-schedule-body"></div>`;
         const body = schedule.lastElementChild;
         const dateFields = main.querySelector('.mn-date-fields');
         for (const node of [main.querySelector('label[for="mn-date"]'), dateFields, main.querySelector('[data-date]').parentElement, main.querySelector('.mn-deadline-help'), main.querySelector('[name="today"]').closest('label'), main.querySelector('.mn-reminder-form')]) body.append(node);
+        const completedHint = document.createElement('p');
+        completedHint.className = 'mn-completed-hint';
+        completedHint.textContent = t('Верните задачу в активные, чтобы включить напоминание.');
+        body.append(completedHint);
         options.append(schedule); layout.append(writing, options);
         if (creating && view === 'today') {
             quick.append(main.querySelector('.mn-pin'));
@@ -704,7 +735,20 @@ export function createMobileNotebook({ root, todos, notes, persist, logout, reau
         for (const key of ['notifications', 'preferences', 'about']) if (groups.has(key)) main.append(groups.get(key));
     }
     function updateDate() {
-        const selectedDate = main.querySelector('[name="date"]').value;
+        const dateField = main.querySelector('[name="date"]');
+        const selectedDate = dateField.value;
+        const complete = main.querySelector('[data-complete]');
+        if (complete) {
+            complete.hidden = type !== 'task';
+            complete.textContent = completedTask() ? t('Вернуть в активные') : t('Выполнить задачу');
+        }
+        main.querySelector('[data-clear-time]').hidden = !main.querySelector('[name="time"]').value;
+        if (dateField.validity.badInput || (selectedDate && !validCalendarDate(selectedDate))) {
+            main.querySelector('.mn-deadline-help').textContent = t('Проверьте дату. Укажите год от 1000 до 9999.');
+            renderSuggestion();
+            updateReminder();
+            return;
+        }
         const hasDate = Boolean(selectedDate);
         if (hasDate) { scheduleExpanded = true; updateEditorLayout(); }
         const tomorrow = new Date(); tomorrow.setDate(tomorrow.getDate() + 1);
@@ -742,7 +786,9 @@ export function createMobileNotebook({ root, todos, notes, persist, logout, reau
         syncClockInputs(main);
         const value = fields(), custom = value.reminder.mode === 'custom';
         const quick = main.querySelector('[data-quick-reminder]');
-        quick.closest('label').hidden = !value.date || !['none', '15'].includes(value.reminder.mode);
+        main.querySelector('.mn-reminder-form').hidden = completedTask();
+        main.querySelector('.mn-completed-hint').hidden = !completedTask();
+        quick.closest('label').hidden = completedTask() || !value.date || !['none', '15'].includes(value.reminder.mode);
         quick.checked = value.reminder.mode === '15';
         main.querySelector('.mn-reminder-custom').hidden = !custom;
         const at = reminderMoment(value), helper = main.querySelector('.mn-reminder-preview');
@@ -757,7 +803,7 @@ export function createMobileNotebook({ root, todos, notes, persist, logout, reau
         main.querySelector('[data-enable-reminders]').hidden = !active || reminderState.enabled;
         const summary = main.querySelector('.mn-schedule-summary');
         if (summary) {
-            const date = value.date ? new Intl.DateTimeFormat(getLanguage(), { day: 'numeric', month: 'short' }).format(new Date(value.date + 'T12:00:00')) : t('Без срока');
+            const date = validCalendarDate(value.date) ? new Intl.DateTimeFormat(getLanguage(), { day: 'numeric', month: 'short' }).format(new Date(value.date + 'T12:00:00')) : t('Без срока');
             const time = value.time ? ' · ' + formatClock(value.time, getLanguage()) : '';
             const reminder = active ? t(reminderLabel(value, new Date(), getLanguage(), clockHourCycle())) || t('Укажите дату и время напоминания.') : t('Без напоминания');
             summary.textContent = date + time + ' · ' + reminder;
@@ -815,14 +861,14 @@ export function createMobileNotebook({ root, todos, notes, persist, logout, reau
             area.innerHTML = ui`<p class="mn-suggestion-title">Уточните дату или время</p><p>Эту фразу можно понять по-разному. Выберите подходящий вариант.</p>${suggestion.alternatives.map((choice, index) => {
                 const label = new Intl.DateTimeFormat(getLanguage(), { day: 'numeric', month: 'long', year: 'numeric' }).format(new Date(choice.date + 'T12:00:00'));
                 const at = new Date(choice.date + 'T' + (choice.time || '09:00'));
-                return `<section class="mn-date-choice"><strong>${escape(label)}${choice.time ? ' · ' + escape(formatClock(choice.time, getLanguage())) : ''}</strong><div class="mn-suggestion-actions"><button type="button" class="mn-primary" data-accept-deadline data-choice-index="${index}">${t('Только срок')}</button><button type="button" class="mn-secondary" data-accept-reminder data-choice-index="${index}" ${at <= new Date() ? 'disabled' : ''}>${t('Срок и напоминание')}</button></div></section>`;
+                return `<section class="mn-date-choice"><strong>${escape(label)}${choice.time ? ' · ' + escape(formatClock(choice.time, getLanguage())) : ''}</strong><div class="mn-suggestion-actions"><button type="button" class="mn-primary" data-accept-deadline data-choice-index="${index}">${t('Только срок')}</button><button type="button" class="mn-secondary" data-accept-reminder ${completedTask() ? 'hidden' : ''} data-choice-index="${index}" ${at <= new Date() ? 'disabled' : ''}>${t('Срок и напоминание')}</button></div></section>`;
             }).join('')}<button type="button" class="mn-secondary" data-dismiss-deadline>Не нужно</button>`;
             return;
         }
         const label = new Intl.DateTimeFormat(getLanguage(), { day: 'numeric', month: 'long', year: 'numeric' }).format(new Date(suggestion.date + 'T12:00:00'));
         const at = new Date(suggestion.date + 'T' + (suggestion.time || '09:00'));
         const interpretation = { relative: t('Отсчитываем от момента ввода этой фразы. '), weekday: t('Предлагаем ближайший подходящий день недели. '), 'next-week': t('Под «следующим» понимаем день следующей недели, которая начинается с понедельника. '), 'this-week': t('Предлагаем день текущей недели, которая начинается с понедельника. ') }[suggestion.interpretation] || '';
-        area.innerHTML = ui`<p class="mn-suggestion-title">Срок из текста: <strong>${escape(label)}${suggestion.time ? ` · ${escape(formatClock(suggestion.time, getLanguage()))}` : ''}</strong></p><p>${escape(interpretation)}${suggestion.roundedToMinute ? t('Время округлено до минуты вверх. ') : ''}${suggestion.inferredDate ? t('Указано только время — предлагаем ближайшую дату. ') : ''}${suggestion.past ? t('Этот срок уже прошёл. ') : ''}Текст записи сохранится целиком. ${current.date ? t('Применение заменит выбранный срок.') : t('Срок изменится только после подтверждения.')}</p><div class="mn-suggestion-actions"><button type="button" class="mn-primary" data-accept-deadline>Только срок</button><button type="button" class="mn-primary" data-accept-reminder ${at <= new Date() ? 'disabled' : ''}>${suggestion.time ? t('Срок и напоминание') : t('Срок и напомнить в 09:00')}</button><button type="button" class="mn-secondary" data-dismiss-deadline>Не нужно</button></div><p>${at <= new Date() ? t('Для напоминания выберите будущее время ниже в форме.') : reminderState.enabled ? t('Напомним в выбранный срок. Уже выбранное напоминание заменится.') : t('Второе действие также включит напоминания на этом устройстве. В Android потребуется разрешение на уведомления.')}</p>`;
+        area.innerHTML = ui`<p class="mn-suggestion-title">Срок из текста: <strong>${escape(label)}${suggestion.time ? ` · ${escape(formatClock(suggestion.time, getLanguage()))}` : ''}</strong></p><p>${escape(interpretation)}${suggestion.roundedToMinute ? t('Время округлено до минуты вверх. ') : ''}${suggestion.inferredDate ? t('Указано только время — предлагаем ближайшую дату. ') : ''}${suggestion.past ? t('Этот срок уже прошёл. ') : ''}Текст записи сохранится целиком. ${current.date ? t('Применение заменит выбранный срок.') : t('Срок изменится только после подтверждения.')}</p><div class="mn-suggestion-actions"><button type="button" class="mn-primary" data-accept-deadline>Только срок</button><button type="button" class="mn-primary" data-accept-reminder ${completedTask() ? 'hidden' : ''} ${at <= new Date() ? 'disabled' : ''}>${suggestion.time ? t('Срок и напоминание') : t('Срок и напомнить в 09:00')}</button><button type="button" class="mn-secondary" data-dismiss-deadline>Не нужно</button></div><p ${completedTask() ? 'hidden' : ''}>${at <= new Date() ? t('Для напоминания выберите будущее время ниже в форме.') : reminderState.enabled ? t('Напомним в выбранный срок. Уже выбранное напоминание заменится.') : t('Второе действие также включит напоминания на этом устройстве. В Android потребуется разрешение на уведомления.')}</p>`;
     }
     function incompleteReminder(value) {
         return value.reminder.mode !== 'none' && !reminderMoment(value);
@@ -859,11 +905,35 @@ export function createMobileNotebook({ root, todos, notes, persist, logout, reau
             return false;
         });
     }
-    function commit(close = true) {
+    function closeAfterWrite(saved) {
+        const write = checkpoint(account);
+        if (!write) { finishEditor(saved); return; }
+        closing = write;
+        main.inert = true;
+        write.then(ok => {
+            if (closing !== write) return;
+            main.inert = false;
+            closing = null;
+            if (ok) finishEditor(saved);
+            else say(t('Не удалось сохранить запись на устройстве. Не закрывайте приложение.'));
+        });
+    }
+    function commit(close = true, showErrors = close) {
+        if (closing) return false;
         const value = fields();
-        if (!value.text.trim()) { if (close) { say(t('Напишите текст записи.')); main.querySelector('[name="text"]').focus(); } return false; }
+        if (!value.text.trim()) { if (showErrors) { say(t('Напишите текст записи.')); main.querySelector('[name="text"]').focus(); } return false; }
+        const invalidDate = invalidDateInput();
+        if (invalidDate) {
+            if (showErrors) {
+                say(t('Проверьте дату. Укажите год от 1000 до 9999.'));
+                scheduleExpanded = true;
+                updateEditorLayout();
+                invalidDate.focus();
+            }
+            return false;
+        }
         if (incompleteReminder(value)) {
-            if (close) {
+            if (showErrors) {
                 say(t('Укажите дату и время напоминания или выберите «Не напоминать».'));
                 scheduleExpanded = true;
                 updateEditorLayout();
@@ -877,11 +947,11 @@ export function createMobileNotebook({ root, todos, notes, persist, logout, reau
         // Retry real persistence when the local copy has not been saved safely.
         if (previous && JSON.stringify(value) === savedEditorFingerprint && getSyncDetails()?.localSaved !== false) {
             if (!draftSafe) { stashDraft(); if (!draftSafe) return false; }
-            if (close) finishEditor(true);
+            if (close) closeAfterWrite(true);
             return true;
         }
         const before = JSON.parse(JSON.stringify({ todos, notes }));
-        const nextId = saveEntry(todos, notes, value, previous);
+        const nextId = saveEntry(todos, notes, value, previous, originalEntry?.[0]);
         const locallySaved = persist();
         if (locallySaved === false) {
             Object.keys(todos).forEach(key => delete todos[key]); Object.assign(todos, before.todos);
@@ -892,17 +962,18 @@ export function createMobileNotebook({ root, todos, notes, persist, logout, reau
         editingId = nextId;
         savedEditorFingerprint = JSON.stringify(value); draftSafe = true;
         if (!creating || close) { try { localStorage.removeItem(draftKey(creating ? null : editingId)); } catch (_) { /* The safe draft remains recoverable. */ } }
-        if (close) finishEditor(true);
+        if (close) closeAfterWrite(true);
         return true;
     }
     function back() {
+        if (closing) return;
         const value = fields();
-        const draftOnly = !editingId || !value.text.trim() || incompleteReminder(value);
+        const draftOnly = !editingId || !value.text.trim() || invalidDateInput() || incompleteReminder(value);
         if (draftOnly) {
             stashDraft();
             if (!draftSafe) return;
         } else if (!commit(false)) return;
-        finishEditor(!draftOnly);
+        closeAfterWrite(!draftOnly);
     }
     function changed() { stashDraft(); if (editingId) commit(false); }
     main.addEventListener('toggle', event => {
@@ -933,7 +1004,7 @@ export function createMobileNotebook({ root, todos, notes, persist, logout, reau
         }
     });
     shell.addEventListener('click', event => {
-        const button = event.target.closest('button'); if (!button || button.disabled || deletionBusy || reauthBusy) return;
+        const button = event.target.closest('button'); if (!button || button.disabled || deletionBusy || reauthBusy || closing) return;
         if (button.hasAttribute('data-search-toggle')) { toggleSearch(); return; }
         if (button.hasAttribute('data-list-toggle')) {
             listExpanded = !listExpanded;
@@ -953,7 +1024,7 @@ export function createMobileNotebook({ root, todos, notes, persist, logout, reau
         if (button.hasAttribute('data-continue-draft')) open(button.dataset.continueDraft || null);
         else if (button.hasAttribute('data-restore-saved')) {
             const id = editingId;
-            try { localStorage.removeItem(draftKey(id)); }
+            try { localStorage.removeItem(draftKey(id)); checkpoint(account); }
             catch (_) { say(t('Не удалось удалить черновик. Он сохранён на устройстве.')); return; }
             open(id);
         }
@@ -961,19 +1032,28 @@ export function createMobileNotebook({ root, todos, notes, persist, logout, reau
             const owner = account, key = draftKey(button.dataset.discardDraft || null);
             try {
                 const previous = localStorage.getItem(key);
-                localStorage.removeItem(key); renderDraft();
+                localStorage.removeItem(key); checkpoint(account); renderDraft();
                 offerUndo(t('Черновик удалён.'), () => {
                     if (owner !== account || localStorage.getItem(key) !== null) return false;
-                    try { if (previous) localStorage.setItem(key, previous); return true; } catch (_) { return false; }
+                    try { if (previous) localStorage.setItem(key, previous); checkpoint(account); return true; } catch (_) { return false; }
                 });
             } catch (_) { say(t('Не удалось удалить черновик. Он сохранён на устройстве.')); }
         }
         else if (button.hasAttribute('data-selection-toggle')) {
             pendingRemoval = null; selecting = !selecting; selected.clear(); render();
             if (event.detail === 0) main.querySelector('[data-selection-toggle]').focus();
+            else if (selecting && window.innerHeight <= 500) main.querySelector('.mn-bulk')?.scrollIntoView?.({ block: 'start' });
         }
-        else if (button.hasAttribute('data-select')) { pendingRemoval = null; const id = button.dataset.select; if (selected.has(id)) selected.delete(id); else selected.add(id); renderList(); }
-        else if (button.hasAttribute('data-select-visible')) { pendingRemoval = null; const found = visibleEntries(); selected = selected.size === found.length ? new Set() : new Set(found.map(r => r.entry.id)); renderList(); }
+        else if (button.hasAttribute('data-select')) {
+            pendingRemoval = null;
+            const id = button.dataset.select;
+            if (selected.has(id)) selected.delete(id); else selected.add(id);
+            renderList();
+            if (!event.detail) [...main.querySelectorAll('[data-select]')].find(item => item.dataset.select === id)?.focus({ preventScroll: true });
+        }
+        else if (button.hasAttribute('data-select-visible')) { pendingRemoval = null; const found = visibleEntries(); selected = selected.size === found.length ? new Set() : new Set(found.map(r => r.entry.id)); renderList();
+            if (!event.detail) main.querySelector('[data-select-visible]')?.focus({ preventScroll: true });
+        }
         else if (button.hasAttribute('data-cancel-removal')) { pendingRemoval = null; renderBulk(visibleEntries()); }
         else if (button.hasAttribute('data-confirm-removal')) deleteSelection();
         else if (button.hasAttribute('data-bulk')) bulkAction(button.dataset.bulk);
@@ -1036,7 +1116,13 @@ export function createMobileNotebook({ root, todos, notes, persist, logout, reau
             main.querySelectorAll('[data-filter]').forEach(item => item.setAttribute('aria-pressed', String(item === button)));
             renderList();
         }
-        else if (button.hasAttribute('data-type')) { type = button.dataset.type; main.querySelector('.mn-type-help').textContent = (type === 'task' ? t('Можно отметить выполненной.') : t('Для мыслей и информации.')); main.querySelectorAll('[data-type]').forEach(item => item.setAttribute('aria-pressed', String(item.dataset.type === type))); const complete = main.querySelector('[data-complete]'); if (complete) complete.hidden = type !== 'task'; changed(); }
+        else if (button.hasAttribute('data-type')) { type = button.dataset.type; main.querySelector('.mn-type-help').textContent = (type === 'task' ? t('Можно отметить выполненной.') : t('Для мыслей и информации.')); main.querySelectorAll('[data-type]').forEach(item => item.setAttribute('aria-pressed', String(item.dataset.type === type))); updateDate(); changed(); }
+        else if (button.hasAttribute('data-clear-time')) {
+            dismissedDeadline = suggestionKey(parseSuggestion());
+            main.querySelector('[name="time"]').value = '';
+            updateDate(); changed();
+            main.querySelector('[data-clock="time"] [data-clock-open]')?.focus({ preventScroll: true });
+        }
         else if (button.hasAttribute('data-date')) {
             dismissedDeadline = suggestionKey(parseSuggestion());
             const date = new Date(); if (button.dataset.date === 'tomorrow') date.setDate(date.getDate() + 1);
@@ -1061,11 +1147,17 @@ export function createMobileNotebook({ root, todos, notes, persist, logout, reau
             dismissedDeadline = suggestionKey(suggestion);
             renderSuggestion(); changed();
         } else if (button.hasAttribute('data-check') || button.hasAttribute('data-complete')) {
+            const index = !editor && !event.detail ? [...main.querySelectorAll('[data-check]')].indexOf(button) : -1;
+            if (editor && !commit(false, true)) return;
             const record = find(button.dataset.check || button.dataset.complete); if (!record || record.type !== 'task') return;
             const changes = prepareListAction(records(), [record.entry.id], record.entry.checked ? 'restore' : 'complete');
             if (!saveChanges(changes)) { actionFailed(); return; }
             if (editor) finishEditor(false);
             else render();
+            if (index >= 0) {
+                const remaining = main.querySelectorAll('[data-check]');
+                (remaining[index] || remaining[index - 1] || main.querySelector('[data-selection-toggle]'))?.focus({ preventScroll: true });
+            }
             offerUndo(record.entry.checked ? t('Задача выполнена.') : t('Задача возвращена в активные.'), () => saveChanges(changes, true));
         } else if (button.hasAttribute('data-delete')) {
             const record = find(button.dataset.delete); if (!record) return;
@@ -1243,7 +1335,7 @@ export function createMobileNotebook({ root, todos, notes, persist, logout, reau
             if (!error && view === 'reauthenticate') view = 'settings';
             render(); if (!error) say(t('Вход обновлён. Локальные изменения сохранены.')); else if (view !== 'reauthenticate') say(error);
         },
-        setAccount(id) { if (account !== id) { originalEntry = null; listPosition = 0; settingsGroupsOpen.clear(); textExpanded = false; importPreview = null; backupDeleteKey = null; reauthOperation++; orphanDraftId = null; clearTimeout(undoTimer); deletionBusy = false; deletionError = ''; reauthBusy = false; reauthError = ''; savedEditorFingerprint = null; account = id; searchOpen = listExpanded = false; clearSelection(); dueFilter = 'all'; reminderQueue = []; syncDetails = null; syncBusy = false; syncPreview = null; syncError = ''; updateSyncNotice(); readPreferences(); dismissedDeadline = ''; suggestion = null; deadlineAnchor = null; editor = false; editingId = null; view = 'today'; query = ''; filter = 'all'; undo = null; draftSafe = true; say(''); render(); } },
+        setAccount(id) { if (account !== id) { closing = null; main.inert = false; originalEntry = null; listPosition = 0; settingsGroupsOpen.clear(); textExpanded = false; importPreview = null; backupDeleteKey = null; reauthOperation++; orphanDraftId = null; clearTimeout(undoTimer); deletionBusy = false; deletionError = ''; reauthBusy = false; reauthError = ''; savedEditorFingerprint = null; account = id; searchOpen = listExpanded = false; clearSelection(); dueFilter = 'all'; reminderQueue = []; syncDetails = null; syncBusy = false; syncPreview = null; syncError = ''; updateSyncNotice(); readPreferences(); dismissedDeadline = ''; suggestion = null; deadlineAnchor = null; editor = false; editingId = null; view = 'today'; query = ''; filter = 'all'; undo = null; draftSafe = true; say(''); render(); } },
         setOfflineReady(value) {
             offlineReady = value;
             if (!editor && view === 'settings') refreshSettingsStatus();

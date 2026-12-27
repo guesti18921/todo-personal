@@ -32,6 +32,7 @@ const server = http.createServer((req, res) => {
  try {
   await require('./security-shell-audit.cjs')(browser,origin);
   await require('./backup-audit.cjs')(browser,origin,{seed,cacheKey});
+  await require('./android-journal-audit.cjs')(browser,origin,{seed,cacheKey});
   await require('./tab-safety-audit.cjs')(browser,origin,{seed,cacheKey});
   await require('./editor-layout-audit.cjs')(browser,origin,{seed,cacheKey});
   await require('./login-error-audit.cjs')(browser,origin);

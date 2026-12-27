@@ -166,7 +166,7 @@
     .mn-bulk-selecting { position: sticky; top: calc(8px + env(safe-area-inset-top)); z-index: 10; }
     .mn-bulk-panel { padding: 12px; background: #e3f0ec; border: 1px solid #a6c8be; border-radius: 9px; box-shadow: 0 3px 10px #501f3a15; }
     .mn-bulk-panel > p { font-weight: 600; margin-bottom: 8px; }
-    .mn-bulk-panel > div { display: flex; flex-wrap: wrap; gap: 8px; }
+    .mn-bulk-panel > div, .mn-bulk-actions > div { display: flex; flex-wrap: wrap; gap: 8px; }
     .mn-bulk-panel button:disabled { opacity: .55; cursor: default; }
     .mn-main .mn-bulk-help { margin: 6px 0 0; font-size: 13px; }
     .mn-message:not(:empty) { position: fixed; bottom: calc(82px + env(safe-area-inset-bottom)); left: 14px; right: 14px; z-index: 30; margin: 0; padding: 8px 12px; background: #fffdfb; border: 1px solid #a6c8be; border-radius: 9px; box-shadow: 0 3px 14px #501f3a25; }
@@ -315,8 +315,8 @@
 .mn-settings-group>.mn-setting{margin-top:0;padding:8px 0 16px;border:0}
 @media(min-width:1000px){
  .mn-main.mn-editing{max-width:1100px;padding-inline:24px}
- .mn-editor-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,320px);gap:24px;align-items:start;margin-top:20px}
- .mn-editor-writing #mn-details{min-height:220px}
+ .mn-editor-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,350px);gap:24px;align-items:start;margin-top:20px}
+ .mn-editor-writing #mn-details{min-height:158px}
  .mn-editor-schedule{margin:0;border:0;border-radius:0;padding:0;background:transparent}
  .mn-editor-schedule .mn-date-fields{grid-template-columns:minmax(0,1.2fr) minmax(0,1fr)}
  .mn-editor-schedule .mn-filters button{padding-inline:9px}
@@ -504,3 +504,44 @@ select.mn-input option { background: #fffdfb; color: #501f3a; font: 400 16px/1.4
     .mobile-notebook :is(.mn-secondary, .mn-back, .mn-delete, .mn-list-tabs button, .mn-filters button, .mn-types button):enabled:not([aria-pressed=true]):hover { background-color: #f4e9ec; }
 }
 .mobile-notebook button:enabled:active, .mn-time-dialog button:active { filter: brightness(.94); }
+
+/* Keep selection and unfinished edits compact on small screens. */
+.mn-main .mn-bulk-actions, .mn-main .mn-draft-panel > details { margin: 0; }
+.mn-bulk-panel:has(.mn-bulk-actions) { padding: 4px 12px; }
+.mn-bulk-actions > summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 500; }
+.mn-bulk-actions > div { padding: 6px 0; }
+.mn-bulk-selecting:has(.mn-bulk-actions[open]), .mn-bulk-selecting:has([role=alert]) {
+    max-height: 48dvh;
+    overflow-y: auto;
+    scroll-padding: 6px;
+}
+.mn-bulk-actions[open] > summary { position: sticky; top: -4px; background: #e3f0ec; z-index: 1; }
+.mn-bulk-actions button, .mn-bulk-help summary { scroll-margin-top: 52px; }
+.mn-draft-panel { padding: 10px 12px; margin: 10px 0; }
+.mn-draft-panel p[dir] { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 0; font-size: 14px; }
+.mobile-notebook .mn-draft-panel > div button { padding-inline: 8px; font-size: 14px; }
+.mn-pad .mn-suggestion { margin: 8px 0; padding: 10px 12px; }
+.mn-pad .mn-suggestion p:last-child { margin: 8px 0 0; }
+.mn-editor-schedule [data-clear-time] { grid-column: 1 / -1; justify-self: end; padding: 4px 10px; min-height: 44px; }
+.mn-completed-hint { color: #715160; font-size: 14px; margin-top: 12px; }
+.mn-setting > button + button { margin-block-start: 10px; }
+.mobile-notebook:not(:has(.mn-editing)) > .mn-duplicate-offline { display: none; }
+@media (min-width: 1000px) {
+    .mobile-notebook > .mn-duplicate-offline { display: none; }
+}
+@media (max-height: 500px) {
+    .mobile-notebook:has(.mn-bulk-selecting) .mn-message:not(:empty) { position: static; margin: 8px 14px 0; }
+    .mn-bulk-selecting { scroll-margin-top: calc(8px + env(safe-area-inset-top)); }
+}
+@media (min-width: 1000px) {
+    .mn-editor-schedule .mn-clock-button { padding-inline: 8px; font-size: 15px; height: 100%; }
+}
+@media (min-width: 700px) {
+    .mn-draft-panel { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 12px; }
+    .mn-draft-panel > div { grid-column: 2; grid-row: 1 / 4; }
+    .mn-draft-panel > :is(h2,p,details) { grid-column: 1; }
+}
+@media (max-width: 480px) {
+    .mn-draft-panel > div button { flex: 1 1 auto; }
+    .mn-bulk-actions > div button { flex: 1 1 44%; font-size: 14px; padding-inline: 6px; }
+}

@@ -1,5 +1,11 @@
 // Interface text only. Never pass entry contents through this dictionary.
 export default {
+  "Без времени": "No time",
+  "Подробнее": "Details",
+  "Действия": "Actions",
+  "Верните задачу в активные, чтобы включить напоминание.": "Restore this task to set a reminder.",
+  "Проверьте дату. Укажите год от 1000 до 9999.": "Check the date. Enter a year from 1000 to 9999.",
+  "Исправьте неверную дату срока или напоминания перед созданием копии.": "Correct the invalid due date or reminder date before creating a backup.",
   "Выполнено за день": "Daily progress",
   "На сегодня": "Scheduled today",
   "Напомнить за 15 минут": "Remind 15 minutes before",
@@ -370,7 +376,7 @@ export default {
   "Офлайн-запуск пока не подтверждён. Откройте страницу с интернетом и дождитесь подготовки.": "Offline access is not ready yet. Open this page with internet and wait for setup.",
   "Для запуска без интернета сначала откройте эту страницу с сетью и дождитесь подготовки офлайн-версии.": "To open the notebook offline, first open this page with internet and wait for offline setup.",
   "О приложении": "About",
-  "TO-DO Personal · версия 0.5.2": "TO-DO Personal · version 0.5.2",
+  "TO-DO Personal · версия 0.5.3": "TO-DO Personal · version 0.5.3",
   "Мобильный блокнот": "Mobile notebook",
   "Создать запись": "Create entry",
   "Разделы блокнота": "Notebook sections",

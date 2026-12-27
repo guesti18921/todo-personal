@@ -1,7 +1,7 @@
 import { AUTH_STORAGE_KEY } from './localAccount.js';
 
 const deletedPrefix = 'todo-personal:deleted-account:';
-const ownedTypes = ['local', 'draft', 'entry-draft', 'preferences', 'language', 'reminders-enabled', 'recovery-latest'];
+const ownedTypes = ['local', 'journal-version', 'draft', 'entry-draft', 'preferences', 'language', 'reminders-enabled', 'recovery-latest'];
 
 export function isAccountDeleted(storage, owner) {
     try { return Boolean(owner && storage.getItem(deletedPrefix + owner)); }
@@ -23,7 +23,7 @@ export async function requestAccountDeletion(client, owner, currentOwner) {
 
 // Only called AFTER the server has confirmed hard deletion. The marker makes
 // interrupted cleanup retryable at startup, before the Auth client is created.
-export function clearDeletedAccount(storage, owner) {
+export function clearDeletedAccount(storage, owner, eraseCheckpoint) {
     let complete = true;
     try { storage.setItem(deletedPrefix + owner, '1'); } catch (_) { complete = false; }
     const exact = new Set(ownedTypes.map(type => `todo-personal:${type}:${owner}`));
@@ -41,15 +41,18 @@ export function clearDeletedAccount(storage, owner) {
             }
         }
     } catch (_) { complete = false; }
-    if (complete) {
-        try { storage.removeItem(deletedPrefix + owner); } catch (_) { complete = false; }
-    }
-    return complete;
+    const finish = () => {
+        if (complete) {
+            try { storage.removeItem(deletedPrefix + owner); } catch (_) { complete = false; }
+        }
+        return complete;
+    };
+    return eraseCheckpoint ? eraseCheckpoint(owner).then(finish, () => false) : finish();
 }
 
-export function recoverDeletedAccounts(storage) {
+export function recoverDeletedAccounts(storage, eraseCheckpoint) {
     try {
         const names = Array.from({ length: storage.length }, (_, i) => storage.key(i));
-        for (const name of names) if (name?.startsWith(deletedPrefix)) clearDeletedAccount(storage, name.slice(deletedPrefix.length));
+        for (const name of names) if (name?.startsWith(deletedPrefix)) clearDeletedAccount(storage, name.slice(deletedPrefix.length), eraseCheckpoint);
     } catch (_) { /* Do not block startup if browser storage is unavailable. */ }
 }

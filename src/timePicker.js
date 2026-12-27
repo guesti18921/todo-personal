@@ -33,7 +33,7 @@ export async function showClockPicker(group) {
         button.addEventListener('click', () => {
             if (accept) {
                 const hour = controls.querySelector('[data-clock-part="hour"]').value;
-                if (hour === '') { controls.querySelector('select').focus(); return; }
+                if (hour === '') { apply(''); dialog.close(); return; }
                 const minute = controls.querySelector('[data-clock-part="minute"]').value;
                 const period = controls.querySelector('[data-clock-part="period"]');
                 const h = period ? Number(hour) % 12 + (period.value === 'PM' ? 12 : 0) : Number(hour);
@@ -49,6 +49,9 @@ export async function showClockPicker(group) {
     }, { once: true });
     // Start with the canonical value (or 09:00) without changing the entry on cancel.
     const hour = controls.querySelector('[data-clock-part="hour"]');
+    const empty = hour.querySelector('option[value=""]');
+    if (canonical.name === 'time') empty.textContent = t('Без времени');
+    else empty.remove();
     const h = Number(value.slice(0, 2)); hour.value = String(getTimeFormat() === '12' ? h % 12 || 12 : h);
     controls.querySelector('[data-clock-part="minute"]').value = String(Number(value.slice(3)));
     const period = controls.querySelector('[data-clock-part="period"]'); if (period) period.value = h >= 12 ? 'PM' : 'AM';

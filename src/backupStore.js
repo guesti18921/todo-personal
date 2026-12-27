@@ -1,3 +1,4 @@
+import { validCalendarDate } from './calendarDate.js';
 import { normalizeNotebook } from './localNotebook.js';
 import { stable, combineNotebooks } from './syncModel.js';
 export const BACKUP_LIMIT = 3;
@@ -47,13 +48,20 @@ function checkTree(data) {
         }
     }
 }
+function validEntryDates(entry) {
+    return (!entry.date || validCalendarDate(entry.date)) &&
+        (entry.reminder?.mode !== 'custom' || validCalendarDate(entry.reminder.date));
+}
+export function validBackupDates(state) {
+    return [...Object.values(state.todos).flat(), ...state.notes].every(validEntryDates);
+}
 function checkedState(value) {
     let state; try { state = normalizeNotebook(value); } catch (_) { throw new Error('Некорректный формат блокнота в файле.'); } const records = [...Object.values(state.todos).flat(), ...state.notes];
     if (records.length > 20000) throw new Error('В файле слишком много записей.');
     for (const entry of records) {
         for (const key of ['name', 'title', 'text', 'details', 'date', 'time']) if (entry[key] !== undefined && typeof entry[key] !== 'string') throw new Error('Некорректный формат записи в файле.');
         if (entry.id.length > 512) throw new Error('Некорректный идентификатор записи.');
-        if (entry.date && (!/^\d{4}-\d{2}-\d{2}$/.test(entry.date) || Number(entry.date.slice(0,4)) < 1000 || !Number.isFinite(Date.parse(entry.date + 'T12:00:00Z')) || new Date(entry.date + 'T12:00:00Z').toISOString().slice(0,10) !== entry.date)) throw new Error('Некорректная дата в файле.');
+        if (!validEntryDates(entry)) throw new Error('Некорректная дата в файле.');
         if (entry.time && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(entry.time)) throw new Error('Некорректное время в файле.');
         if (entry.checked !== undefined && typeof entry.checked !== 'boolean') throw new Error('Некорректный формат записи в файле.');
     }
