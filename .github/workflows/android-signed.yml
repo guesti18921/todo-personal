@@ -18,7 +18,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           # Reviewed snapshot. Update explicitly for each new app version.
-          ref: 9ce18a9f2e1c0e3cbba8290db5e2cb97da8193d6
+          ref: 1b59a34e2a649a4577a75e5e92685184b6e8c4b9
           persist-credentials: false
       - name: Set up Node
         uses: actions/setup-node@v4
