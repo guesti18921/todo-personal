@@ -1,0 +1,30 @@
+name: Attach verified Android 0.5.4 to the release draft
+on:
+  push:
+    branches: ['release/v0.5.4']
+permissions:
+  actions: read
+  contents: write
+jobs:
+  attach:
+    if: github.event.created && github.repository == 'guesti18921/todo-personal'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fetch signed files from the verified build
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52758918731
+          name: todo-personal-android-signed
+          path: signed
+      - name: Check APK and attach it only to the 0.5.4 draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: guesti18921/todo-personal
+        run: |
+          set -eu
+          echo '5e8f023b4b5af4c7e2d646f34b2d128d4f485a59639707fad02596e80878d496  signed/todo-personal.apk' | sha256sum --check
+          gh api repos/guesti18921/todo-personal/releases/503973826 | jq -e '.draft and .tag_name == "v0.5.4" and .target_commitish == "2c8ed651d1519d6ade38d98d0b5e07b548d2b76d" and (.assets | length) == 0'
+          cp signed/todo-personal.apk TO-DO-Personal-0.5.4.apk
+          gh release upload v0.5.4 TO-DO-Personal-0.5.4.apk
