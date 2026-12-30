@@ -139,7 +139,7 @@ export default {
   "Код для поддержки": "Support code",
 
   "Нужно обновить вход": "Sign-in needs refreshing",
-  "Сервер не принял авторизацию. Записи сохранены на устройстве. Попробуйте синхронизировать снова; если ошибка повторяется, войдите в аккаунт заново.": "The server rejected authorization. Entries are saved on this device. Try syncing again; if the error persists, sign in again.",
+  "Записи сохранены на устройстве. Чтобы продолжить синхронизацию, войдите в тот же аккаунт.": "Entries are saved on this device. Sign in to the same account to resume syncing.",
   "Нет доступа к синхронизации": "Sync access denied",
   "Сервер отклонил доступ к записям. Локальная копия сохранена. Обратитесь в поддержку.": "The server denied access to entries. Your local copy is saved. Contact support.",
   "Синхронизация отложена": "Sync delayed",
@@ -376,7 +376,7 @@ export default {
   "Офлайн-запуск пока не подтверждён. Откройте страницу с интернетом и дождитесь подготовки.": "Offline access is not ready yet. Open this page with internet and wait for setup.",
   "Для запуска без интернета сначала откройте эту страницу с сетью и дождитесь подготовки офлайн-версии.": "To open the notebook offline, first open this page with internet and wait for offline setup.",
   "О приложении": "About",
-  "TO-DO Personal · версия 0.5.3": "TO-DO Personal · version 0.5.3",
+  "TO-DO Personal · версия 0.5.4": "TO-DO Personal · version 0.5.4",
   "Мобильный блокнот": "Mobile notebook",
   "Создать запись": "Create entry",
   "Разделы блокнота": "Notebook sections",

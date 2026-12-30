@@ -48,6 +48,12 @@ module.exports = async function (browser, origin, { seed, cacheKey }) {
         assert.equal(await page.locator('.mn-draft-panel').count(), 0);
         assert.equal(await page.evaluate(() => localStorage.getItem('todo-personal:entry-draft:other')), 'untouched');
         assert.equal(await page.evaluate(key => JSON.parse(localStorage.getItem(key)).dirty, cacheKey), true);
+        await click('[data-open="task"]');
+        assert.equal(await page.locator('[data-save]').isVisible(), false);
+        await click('.mn-sync-notice summary');
+        await click('.mn-sync-notice [data-sync-open]');
+        await page.locator('[data-sync-now]').waitFor();
+        assert.equal(await page.locator('.mn-sync-notice').isVisible(), false);
         console.log('Android journal: strict transaction, abort/retry, stale storage recovery, drafts and account isolation passed');
     } finally { await context.close(); }
 };

@@ -54,6 +54,8 @@ module.exports = async (browser, origin, { seed, cacheKey }) => {
   await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
   await page.locator('.mn-add').click();
   assert.equal(await page.evaluate(() => window.scrollY === 0 && !document.activeElement.matches('textarea, input')), true, 'opening a phone editor does not summon the keyboard');
+  assert.equal(await page.locator('[data-save]').isVisible(), false);
+  await page.fill('#mn-text', 'Проверка');
   const heading = await page.locator('.mn-main h1').boundingBox();
   const toolbar = await page.locator('.mn-editor-header').boundingBox();
   assert.ok(heading.y >= toolbar.y + toolbar.height, 'editor title below toolbar');

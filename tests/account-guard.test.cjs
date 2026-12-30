@@ -3,14 +3,14 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-async function fixture(fetcher) {
+async function fixture(fetcher, expires_at) {
  const context = vm.createContext({});
  const local = new vm.SourceTextModule(fs.readFileSync('src/localAccount.js', 'utf8'), { context });
  const mod = new vm.SourceTextModule(fs.readFileSync('src/accountGuard.js', 'utf8'), { context });
  await local.link(() => {}); await mod.link(() => local); await mod.evaluate();
  let owner = 'a', token = 'old-token'; const deleted = [], calls = [];
  const check = mod.namespace.createAccountGuard({
-  storage: { getItem: () => JSON.stringify({ user: { id: owner }, access_token: token }) },
+  storage: { getItem: () => JSON.stringify({ user: { id: owner }, access_token: token, expires_at }) },
   fetch: async (...args) => { calls.push(args); return fetcher(...args); },
   serverUrl: 'https://test.supabase.co', publicKey: 'public-key', getOwner: () => owner,
   onDeleted: async id => { deleted.push(id); },
@@ -56,4 +56,9 @@ test('overlapping checks share a request and failures allow retry', async () => 
  assert.equal(f.calls.length, 1); resolve(response(503, 'unavailable')); await first;
  const retry = f.check(); await Promise.resolve(); assert.equal(f.calls.length, 2);
  resolve(response(403, 'user_not_found')); assert.equal(await retry, true);
+});
+test('account checks skip an already expired token while the notebook refreshes it', async () => {
+ const f = await fixture(async () => response(403, 'bad_jwt'), Math.floor(Date.now() / 1000) - 5);
+ assert.equal(await f.check(), false);
+ assert.equal(f.calls.length, 0);
 });

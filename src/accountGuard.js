@@ -10,6 +10,8 @@ export function createAccountGuard({ storage, fetch, serverUrl, publicKey, getOw
         let session;
         try { session = JSON.parse(storage.getItem(AUTH_STORAGE_KEY)); } catch (_) { return Promise.resolve(false); }
         if (!owner || session?.user?.id !== owner || !session.access_token) return Promise.resolve(false);
+        // The notebook client handles refresh. An expired token cannot verify deletion.
+        if (session.expires_at && session.expires_at * 1000 <= Date.now()) return Promise.resolve(false);
         const token = session.access_token;
         pending = Promise.resolve().then(async () => {
             try {

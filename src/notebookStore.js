@@ -4,7 +4,7 @@ import { createNotebookWriter } from './notebookWriter.js';
 import { supabase } from './supabaseClient.js';
 import { normalizeNotebook, decodeLocalNotebook, readLocalNotebook, writeLocalNotebook } from './localNotebook.js';
 
-import { syncFailureDetails } from './syncFailure.js';
+import { syncFailureDetails, syncFailurePhase } from './syncFailure.js';
 import { stable, combineNotebooks, compareNotebooks, notebookSummary } from './syncModel.js';
 
 // Writes are serialized and conditional on the revision read from the server.
@@ -88,6 +88,49 @@ function scheduleRetry(c) {
     }, delay);
     c.retryDelay = Math.min(c.retryDelay * 2, 60000);
 }
+// The SDK falls back to the public API key when getSession() cannot refresh.
+// Never submit a private notebook anonymously: keep the actual failure so a
+// temporary network outage stays retryable and does not prompt for a login.
+async function notebookSession(c, refresh = false) {
+    try {
+        const { data, error } = await (refresh ? supabase.auth.refreshSession() : supabase.auth.getSession());
+        const session = data?.session;
+        if (error) throw error;
+        if (context === c && session?.user?.id === c.id && session.access_token) return { token: session.access_token };
+    } catch (error) {
+        const status = Number(error?.status);
+        if (status === 429 || status >= 500) return { error, status };
+        if (status === 0 || ['AuthRetryableFetchError', 'TypeError', 'AbortError'].includes(error?.name)) {
+            return { error, status: 0 };
+        }
+    }
+    return { error: { message: 'Session unavailable' }, status: 401 };
+}
+
+async function notebookRequest(c, query) {
+    const initial = await notebookSession(c);
+    if (initial.error) return initial;
+    if (context !== c) return { error: { message: 'Notebook closed' }, status: 0 };
+    // Keep the original account, body and revision predicate on an auth retry.
+    const send = token => query.setHeader('Authorization', 'Bearer ' + token).retry(false);
+    const result = await send(initial.token);
+    if (!result.error || context !== c || syncFailurePhase(result.error, result.status) !== 'auth') return result;
+
+    // A concurrent refresh may already have rotated the token in another tab.
+    let next = await notebookSession(c);
+    if (next.token === initial.token && context === c) {
+        if (!c.refreshing) {
+            if (c.refreshAfter > Date.now()) return result;
+            c.refreshAfter = Date.now() + 30000;
+            c.refreshing = notebookSession(c, true).finally(() => { c.refreshing = null; });
+        }
+        next = await c.refreshing;
+    }
+    if (context !== c) return result;
+    if (next.error) return next.status === 401 ? result : next;
+    return send(next.token);
+}
+
 export async function openNotebook(id, { onWaiting } = {}) {
     closeNotebook();
     const operation = openOperation;
@@ -118,12 +161,12 @@ export async function openNotebook(id, { onWaiting } = {}) {
         if (c.dirty) scheduleRetry(c);
         return copy(c.state);
     }
-    let { data, error, status } = await supabase.from('notebooks').select('*').eq('user_id', id).maybeSingle().retry(false);
+    let { data, error, status } = await notebookRequest(c, supabase.from('notebooks').select('*').eq('user_id', id).maybeSingle());
     if (error) throw { ...error, message: error.message, status: status ?? error.status };
     if (!data) {
-        const result = await supabase.from('notebooks').insert({ user_id: id }).select().single().retry(false);
+        const result = await notebookRequest(c, supabase.from('notebooks').insert({ user_id: id }).select().single());
         if (result.error && result.error.code === '23505') {
-            const retry = await supabase.from('notebooks').select('*').eq('user_id', id).single().retry(false);
+            const retry = await notebookRequest(c, supabase.from('notebooks').select('*').eq('user_id', id).single());
             if (retry.error) throw { ...retry.error, message: retry.error.message, status: retry.status ?? retry.error.status };
             data = retry.data;
         } else {
@@ -189,15 +232,15 @@ export async function flushNotebook({ background = false, reconnect = false } = 
             while (c.dirty && context === c) {
                 report(c, 'Saving...');
                 sent = copy(c.state);
-                const { data, error, status } = await supabase.from('notebooks')
+                const { data, error, status } = await notebookRequest(c, supabase.from('notebooks')
                     .update({ ...sent, revision: c.revision + 1 })
-                    .eq('user_id', c.id).eq('revision', c.revision).select('revision').retry(false);
+                    .eq('user_id', c.id).eq('revision', c.revision).select('revision'));
                 if (context !== c) return false;
                 if (error) throw { ...error, message: error.message, status: status ?? error.status };
                 if (!data?.length) {
                     // A conditional write may already have succeeded on a lost connection.
                     // Advance only over an exact copy, never over another device's changes.
-                    const check = await supabase.from('notebooks').select('revision,todos,notes').eq('user_id', c.id).single().retry(false);
+                    const check = await notebookRequest(c, supabase.from('notebooks').select('revision,todos,notes').eq('user_id', c.id).single());
                     if (context !== c) return false;
                     if (check.error) throw { ...check.error, message: check.error.message, status: check.status ?? check.error.status };
                     const row = check.data;
@@ -238,7 +281,7 @@ export async function readCloudChanges({ checkOnly = false, background = false }
     const revision = c.revision;
     // Check only the revision before downloading notebook contents.
     const current = () => context === c && !c.dirty && !c.running && c.revision === revision;
-    const probe = await supabase.from('notebooks').select('revision').eq('user_id', c.id).single().retry(false);
+    const probe = await notebookRequest(c, supabase.from('notebooks').select('revision').eq('user_id', c.id).single());
     if (!current()) return null;
     if (probe.error) {
         reportFailure(c, probe.error, probe.status);
@@ -261,7 +304,7 @@ export async function readCloudChanges({ checkOnly = false, background = false }
         deferred();
         return null;
     }
-    const { data, error, status } = await supabase.from('notebooks').select('revision,todos,notes').eq('user_id', c.id).single().retry(false);
+    const { data, error, status } = await notebookRequest(c, supabase.from('notebooks').select('revision,todos,notes').eq('user_id', c.id).single());
     if (!current()) return null;
     if (error) {
         reportFailure(c, error, status);
@@ -284,7 +327,7 @@ export async function inspectConflict() {
     const c = context;
     if (!c || c.running) throw new Error('Дождитесь завершения отправки и попробуйте снова.');
     const fingerprint = stable(c.state);
-    const { data, error } = await supabase.from('notebooks').select('*').eq('user_id', c.id).single().retry(false);
+    const { data, error } = await notebookRequest(c, supabase.from('notebooks').select('*').eq('user_id', c.id).single());
     if (error) throw new Error('Не удалось получить копию из аккаунта. Проверьте соединение и повторите попытку. Записи на устройстве сохранены.');
     if (context !== c || stable(c.state) !== fingerprint) throw new Error('Записи изменились во время проверки. Сравните копии заново.');
     if (!data || !Number.isSafeInteger(data.revision) || data.revision < c.revision) throw new Error('Облачная копия недоступна или устарела. Текущие записи сохранены.');
@@ -297,7 +340,7 @@ export async function resolveConflict(mode) {
     if (!['both', 'cloud'].includes(mode) || !c?.preview || c.running) throw new Error('Сначала сравните копии.');
     const preview = c.preview;
     if (stable(c.state) !== preview.fingerprint) throw new Error('Записи на устройстве изменились. Сравните копии заново.');
-    const { data, error } = await supabase.from('notebooks').select('*').eq('user_id', c.id).single().retry(false);
+    const { data, error } = await notebookRequest(c, supabase.from('notebooks').select('*').eq('user_id', c.id).single());
     if (error) throw new Error('Нет соединения с аккаунтом. Обе копии оставлены без изменений.');
     if (context !== c) return null;
     if (c.running || stable(c.state) !== preview.fingerprint || data?.revision !== preview.revision || stable(normalizeNotebook({ todos: data.todos, notes: data.notes })) !== stable(preview.state)) {

@@ -20,7 +20,12 @@ function fixture(existing = new Map()) {
         setItem(key, value) { if (failWrites) throw new Error('Quota exceeded'); disk.set(key, value); },
         removeItem: key => disk.delete(key)
     };
+    let owner = 'a';
     const cloud = {
+        auth: {
+            getSession: async () => ({ data: { session: { user: { id: owner }, access_token: 'fixture' } } }),
+            refreshSession: async () => ({ error: { status: 400 } })
+        },
         from() {
             const conditions = {};
             let update, inserted, selected, single = false;
@@ -44,6 +49,7 @@ function fixture(existing = new Map()) {
                 return { data: row ? json(row) : null, error: null };
             };
             const q = {
+                setHeader(key, value) { assert.equal(key, 'Authorization'); assert.equal(value, 'Bearer fixture'); return this; },
                 retry() { return this; },
                 select(columns = '*') { selected = columns; return this; },
                 eq(key, value) { conditions[key] = value; return this; },
@@ -81,7 +87,7 @@ function fixture(existing = new Map()) {
     }
     context.testSupabase = cloud;
     return {
-        disk, accounts, timers, listeners,
+        disk, accounts, timers, listeners, auth: cloud.auth,
         set failure(value) { failure = value; },
         set online(value) { online = value; },
         set failWrites(value) { failWrites = value; },
@@ -99,7 +105,11 @@ function fixture(existing = new Map()) {
             const local = modules.get(resolve(__dirname, '../src/localNotebook.js'));
             const mobile = await module(resolve(__dirname, '../src/mobileNotebook.js'));
             await mobile.evaluate();
-            return { store: store.namespace, local: local.namespace, mobile: mobile.namespace };
+            const api = { ...store.namespace, openNotebook(id, options) {
+                owner = id;
+                return store.namespace.openNotebook(id, options);
+            } };
+            return { store: api, local: local.namespace, mobile: mobile.namespace };
         }
     };
 }
@@ -559,4 +569,64 @@ test('edits made during an upload are sent afterward and never marked confirmed 
  assert.equal(f.accounts.get('a').revision, 2);
  assert.equal(JSON.parse(f.disk.get('todo-personal:local:a')).dirty, false);
  assert.equal(store.getSyncDetails().phase, 'synced');
+});
+
+test('failed token lookup never submits edits anonymously and reconnect resumes the same notebook', async () => {
+ const f = fixture(), { store } = await f.load();
+ f.accounts.set('a', { ...empty(), revision: 0 });
+ await store.openNotebook('a');
+ const valid = f.auth.getSession, before = f.requests;
+ store.savePart('notes', [{ id: 'n', text: 'pending offline' }]);
+ for (const [status, phase] of [[0, 'offline'], [503, 'server'], [429, 'limited'], [400, 'auth']]) {
+  f.auth.getSession = async () => ({ error: { status } });
+  assert.equal(await store.flushNotebook(), false);
+  assert.equal(f.requests, before);
+  assert.equal(store.getSyncDetails().phase, phase);
+  assert.equal(store.getSyncDetails().dirty, true);
+ }
+ f.auth.getSession = async () => ({ error: { name: 'AuthRetryableFetchError' } });
+ await store.flushNotebook();
+ assert.equal(store.getSyncDetails().phase, 'offline');
+ f.auth.getSession = valid;
+ await f.listeners.get('online')();
+ assert.equal(f.accounts.get('a').notes[0].text, 'pending offline');
+ assert.equal(store.getSyncDetails().dirty, false);
+});
+
+test('a session from another account cannot replay a rejected write', async () => {
+ const f = fixture(), { store } = await f.load();
+ f.accounts.set('a', { ...empty(), revision: 0 });
+ await store.openNotebook('a');
+ store.savePart('notes', [{ id: 'n', text: 'for a only' }]);
+ const before = f.requests;
+ f.failure = { status: 401, error: { code: '42501' } };
+ f.auth.refreshSession = async () => {
+  f.failure = null;
+  return { data: { session: { user: { id: 'b' }, access_token: 'other' } } };
+ };
+ assert.equal(await store.flushNotebook(), false);
+ assert.equal(f.requests, before + 1);
+ assert.equal(store.getSyncDetails().phase, 'auth');
+ assert.equal(store.getSyncDetails().dirty, true);
+ assert.equal(f.accounts.get('a').notes.length, 0);
+ assert.equal(store.getDraft().notes[0].text, 'for a only');
+});
+
+test('persistent 401 permits one replay and throttles refresh, while 403 never refreshes', async () => {
+ const f = fixture(), { store } = await f.load();
+ f.accounts.set('a', { ...empty(), revision: 0 });
+ await store.openNotebook('a');
+ let refreshes = 0;
+ f.auth.refreshSession = async () => { refreshes++; return f.auth.getSession(); };
+ f.failure = { status: 403, error: { code: '42501' } };
+ await store.readCloudChanges();
+ assert.equal(refreshes, 0);
+ f.failure = { status: 401, error: { code: 'PGRST303' } };
+ const before = f.requests;
+ await store.readCloudChanges();
+ assert.equal(f.requests, before + 2);
+ await store.readCloudChanges();
+ assert.equal(f.requests, before + 3);
+ assert.equal(refreshes, 1);
+ assert.equal(store.getSyncDetails().phase, 'auth');
 });

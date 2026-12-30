@@ -191,6 +191,14 @@ export function createMobileNotebook({ root, todos, notes, persist, logout, reau
         return { type, pinned: main.querySelector('[name="pinned"]').checked, text: main.querySelector('[name="text"]').value, details: main.querySelector('[name="details"]').value, date: main.querySelector('[name="date"]').value, time: main.querySelector('[name="time"]').value, today: main.querySelector('[name="today"]').checked, deadlineDismissed: dismissedDeadline, deadlineAnchor,
             reminder: normalizeReminder(completedTask() ? null : { mode: main.querySelector('[name="reminderMode"]').value, date: main.querySelector('[name="reminderDate"]').value, time: main.querySelector('[name="reminderTime"]').value }) };
     }
+    // Autosave updates savedEditorFingerprint on each keystroke. The toolbar
+    // compares against the opened form instead. Restore the original parser
+    // timestamp when the user types the original text again.
+    let openedFingerprint = null, openedAnchor = null;
+    function edited(value) {
+        return openedFingerprint !== JSON.stringify(value) ||
+            [...main.querySelectorAll('input[type="date"]')].some(input => input.validity.badInput);
+    }
     let closing = null;
     function stashDraft() {
         if (!editor || !account || closing) return;
@@ -406,7 +414,7 @@ export function createMobileNotebook({ root, todos, notes, persist, logout, reau
                 if (group.open) settingsGroupsOpen.add(group.dataset.settingsGroup);
                 else settingsGroupsOpen.delete(group.dataset.settingsGroup);
             }
-            main.innerHTML = ui`<h1>Настройки</h1><section class="mn-setting"><h2>Аккаунт</h2><p>${escape(getAccount() || '')}</p><button class="mn-secondary" type="button" data-logout>Выйти</button>${reauthButton()}<button class="mn-secondary mn-danger" type="button" data-delete-account>Удалить аккаунт</button></section>${languageSettings()}${timeSettings()}${reminderSettings()}${webPushSettings()}<section class="mn-setting"><h2>Подсказки сроков</h2><label class="mn-pin"><input type="checkbox" data-smart-dates ${smartDates ? 'checked' : ''}>Предлагать дату и время из текста</label><p>Напишите, например, «завтра в 18:00». Блокнот предложит срок — применить его можно одним нажатием.</p><details><summary>Какие языки поддерживаются?</summary><p>Поддерживаются основные выражения на русском, английском, немецком, итальянском, испанском, китайском, японском, французском, португальском и корейском. Например: «завтра в 18:00» или «tomorrow at 6 pm». Текст записи сохраняется целиком. Напоминание выбирается отдельно.</p></details></section>${syncSettings()}<section class="mn-setting"><h2>О приложении</h2><p class="mn-version">TO-DO Personal · версия 0.5.3</p><nav class="mn-about-links" aria-label="Информация о приложении"><a data-public-page href="https://todo.m1strell.com/privacy.html#${getLanguage()}" target="_blank" rel="noopener noreferrer"><span>Политика конфиденциальности</span><span aria-hidden="true">›</span></a><a data-public-page href="https://todo.m1strell.com/support.html#${getLanguage()}" target="_blank" rel="noopener noreferrer"><span>Связаться с поддержкой</span><span aria-hidden="true">›</span></a><a data-public-page href="https://todo.m1strell.com/delete-account.html#${getLanguage()}" target="_blank" rel="noopener noreferrer"><span>Удаление без приложения</span><span aria-hidden="true">›</span></a></nav></section>`;
+            main.innerHTML = ui`<h1>Настройки</h1><section class="mn-setting"><h2>Аккаунт</h2><p>${escape(getAccount() || '')}</p><button class="mn-secondary" type="button" data-logout>Выйти</button>${reauthButton()}<button class="mn-secondary mn-danger" type="button" data-delete-account>Удалить аккаунт</button></section>${languageSettings()}${timeSettings()}${reminderSettings()}${webPushSettings()}<section class="mn-setting"><h2>Подсказки сроков</h2><label class="mn-pin"><input type="checkbox" data-smart-dates ${smartDates ? 'checked' : ''}>Предлагать дату и время из текста</label><p>Напишите, например, «завтра в 18:00». Блокнот предложит срок — применить его можно одним нажатием.</p><details><summary>Какие языки поддерживаются?</summary><p>Поддерживаются основные выражения на русском, английском, немецком, итальянском, испанском, китайском, японском, французском, португальском и корейском. Например: «завтра в 18:00» или «tomorrow at 6 pm». Текст записи сохраняется целиком. Напоминание выбирается отдельно.</p></details></section>${syncSettings()}<section class="mn-setting"><h2>О приложении</h2><p class="mn-version">TO-DO Personal · версия 0.5.4</p><nav class="mn-about-links" aria-label="Информация о приложении"><a data-public-page href="https://todo.m1strell.com/privacy.html#${getLanguage()}" target="_blank" rel="noopener noreferrer"><span>Политика конфиденциальности</span><span aria-hidden="true">›</span></a><a data-public-page href="https://todo.m1strell.com/support.html#${getLanguage()}" target="_blank" rel="noopener noreferrer"><span>Связаться с поддержкой</span><span aria-hidden="true">›</span></a><a data-public-page href="https://todo.m1strell.com/delete-account.html#${getLanguage()}" target="_blank" rel="noopener noreferrer"><span>Удаление без приложения</span><span aria-hidden="true">›</span></a></nav></section>`;
             groupSettings();
             return;
         }
@@ -560,7 +568,12 @@ export function createMobileNotebook({ root, todos, notes, persist, logout, reau
         status.dataset.state = info.warning ? 'warning' : syncDetails?.phase === 'synced' && !syncDetails.dirty ? 'confirmed' : syncDetails?.phase === 'syncing' ? 'uploading' : 'local';
 
         syncNotice.classList.toggle('mn-duplicate-offline', syncDetails?.phase === 'offline' && syncDetails.localSaved && !syncDetails.conflict);
-        syncNotice.hidden = !info.warning || !syncDetails;
+        syncNotice.hidden = !info.warning || !syncDetails || (!editor && view === 'sync');
+        if (syncNotice.hidden) {
+            delete syncNotice.dataset.key;
+            syncNotice.replaceChildren();
+            return;
+        }
         const noticeKey = `${info.title}|${info.explanation}|${Boolean(syncDetails?.conflict)}`;
         if (syncNotice.dataset.key === noticeKey) return;
         syncNotice.dataset.key = noticeKey;
@@ -595,7 +608,7 @@ export function createMobileNotebook({ root, todos, notes, persist, logout, reau
     }
     function openSync() {
         clearSelection();
-        if (editor) { back(); if (editor) return; }
+        if (editor) return back(openSync);
         importPreview = null; backupDeleteKey = null; syncDetails = getSyncDetails(); view = 'sync'; syncPreview = null; syncError = ''; render();
     }
     async function runSync(action) {
@@ -624,11 +637,12 @@ export function createMobileNotebook({ root, todos, notes, persist, logout, reau
         const savedAnchor = entry?.deadlineAnchor || draft?.deadlineAnchor;
         deadlineAnchor = savedAnchor?.text === text && !Number.isNaN(new Date(savedAnchor.at).getTime())
             ? savedAnchor : { text, at: new Date().toISOString() };
+        openedAnchor = deadlineAnchor;
         const reminder = normalizeReminder(entry?.reminder || draft?.reminder);
         type = draft?.type || previous?.type || 'task';
         dismissedDeadline = entry?.deadlineDismissed || draft?.deadlineDismissed || '';
         nav.hidden = true; add.hidden = true;
-        main.innerHTML = ui`<div class="mn-editor-header"><button type="button" class="mn-back" data-back>${icon('back', 19)} Назад</button><button type="button" class="mn-primary" data-save>Сохранить</button></div><h1>${previous ? t('Запись') : t('Новая запись')}</h1>${draft ? t('<p class="mn-draft-restored">Черновик восстановлен. Нажмите «Сохранить», когда закончите.</p>') : ''}<div class="mn-types">${[['task', t('Задача')], ['note', t('Заметка')]].map(([value, label]) => `<button type="button" data-type="${value}" aria-pressed="${type === value}">${icon(value === 'task' ? 'done' : 'note', 18)} ${label}</button>`).join('')}</div><p class="mn-type-help">${type === 'task' ? t('Можно отметить выполненной.') : t('Для мыслей и информации.')}</p><label class="mn-sr" for="mn-text">Что записать?</label><textarea class="mn-input mn-text" id="mn-text" name="text" dir="auto" placeholder="Запишите мысль или задачу">${escape(text)}</textarea><aside class="mn-suggestion" aria-label="Предложенный срок" aria-live="polite" hidden></aside><label class="mn-sr" for="mn-details">Подробности</label><textarea class="mn-input" id="mn-details" name="details" dir="auto" placeholder="Подробности">${escape(details)}</textarea><label class="mn-entry-pin mn-switch">${icon('pin', 19)}<input type="checkbox" role="switch" name="pinned" ${(entry?.pinned ?? draft?.pinned) ? 'checked' : ''}><span>Закрепить сверху</span></label><label for="mn-date">Срок · необязательно</label><div class="mn-date-fields"><input class="mn-input" type="date" min="1000-01-01" max="9999-12-31" id="mn-date" name="date" value="${escape(entry?.date || draft?.date || '')}">${timeInput('time', entry?.time || draft?.time || '', t('Время срока'), getLanguage())}<button type="button" class="mn-secondary" data-clear-time hidden>Без времени</button></div><div class="mn-filters"><button type="button" data-date="today">Сегодня</button><button type="button" data-date="tomorrow">Завтра</button><button type="button" data-date="none">Без срока</button></div><p class="mn-deadline-help"></p><label class="mn-pin mn-switch">${icon('today', 19)}<input type="checkbox" role="switch" name="today" ${(entry ? (entry.today ?? (previous?.project === 'today')) : draft?.today) ? 'checked' : ''}>Также показать в «Сегодня» без срока</label><section class="mn-reminder-form"><h2>Напоминание</h2><label for="mn-reminder-mode">Когда напомнить?</label><select class="mn-input" id="mn-reminder-mode" name="reminderMode">${REMINDER_OPTIONS.map(([value, label]) => `<option value="${value}" ${reminder.mode === value ? 'selected' : ''}>${t(label)}</option>`).join('')}</select><div class="mn-reminder-custom" hidden><label for="mn-reminder-date">Дата напоминания</label><div class="mn-date-fields"><input class="mn-input" type="date" min="1000-01-01" max="9999-12-31" id="mn-reminder-date" name="reminderDate" value="${escape(reminder.date)}">${timeInput('reminderTime', reminder.time, t('Время напоминания'), getLanguage())}</div></div><p class="mn-reminder-preview" aria-live="polite"></p><p class="mn-reminder-device"></p><button type="button" class="mn-secondary" data-enable-reminders>Включить напоминания на этом устройстве</button></section>${previous ? `<button type="button" class="mn-secondary" data-complete="${escape(id)}" ${type === 'task' ? '' : 'hidden'}>${entry.checked ? t('Вернуть в активные') : t('Выполнить задачу')}</button>` : ''}${previous ? ui`<button type="button" class="mn-delete" data-delete="${escape(id)}">Удалить запись</button>` : ''}`;
+        main.innerHTML = ui`<div class="mn-editor-header"><button type="button" class="mn-back" data-back>${icon('back', 19)} Назад</button><button type="button" class="mn-primary" data-save hidden>Сохранить</button></div><h1>${previous ? t('Запись') : t('Новая запись')}</h1>${draft ? t('<p class="mn-draft-restored">Черновик восстановлен. Нажмите «Сохранить», когда закончите.</p>') : ''}<div class="mn-types">${[['task', t('Задача')], ['note', t('Заметка')]].map(([value, label]) => `<button type="button" data-type="${value}" aria-pressed="${type === value}">${icon(value === 'task' ? 'done' : 'note', 18)} ${label}</button>`).join('')}</div><p class="mn-type-help">${type === 'task' ? t('Можно отметить выполненной.') : t('Для мыслей и информации.')}</p><label class="mn-sr" for="mn-text">Что записать?</label><textarea class="mn-input mn-text" id="mn-text" name="text" dir="auto" placeholder="Запишите мысль или задачу">${escape(text)}</textarea><aside class="mn-suggestion" aria-label="Предложенный срок" aria-live="polite" hidden></aside><label class="mn-sr" for="mn-details">Подробности</label><textarea class="mn-input" id="mn-details" name="details" dir="auto" placeholder="Подробности">${escape(details)}</textarea><label class="mn-entry-pin mn-switch">${icon('pin', 19)}<input type="checkbox" role="switch" name="pinned" ${(entry?.pinned ?? draft?.pinned) ? 'checked' : ''}><span>Закрепить сверху</span></label><label for="mn-date">Срок · необязательно</label><div class="mn-date-fields"><input class="mn-input" type="date" min="1000-01-01" max="9999-12-31" id="mn-date" name="date" value="${escape(entry?.date || draft?.date || '')}">${timeInput('time', entry?.time || draft?.time || '', t('Время срока'), getLanguage())}<button type="button" class="mn-secondary" data-clear-time hidden>Без времени</button></div><div class="mn-filters"><button type="button" data-date="today">Сегодня</button><button type="button" data-date="tomorrow">Завтра</button><button type="button" data-date="none">Без срока</button></div><p class="mn-deadline-help"></p><label class="mn-pin mn-switch">${icon('today', 19)}<input type="checkbox" role="switch" name="today" ${(entry ? (entry.today ?? (previous?.project === 'today')) : draft?.today) ? 'checked' : ''}>Также показать в «Сегодня» без срока</label><section class="mn-reminder-form"><h2>Напоминание</h2><label for="mn-reminder-mode">Когда напомнить?</label><select class="mn-input" id="mn-reminder-mode" name="reminderMode">${REMINDER_OPTIONS.map(([value, label]) => `<option value="${value}" ${reminder.mode === value ? 'selected' : ''}>${t(label)}</option>`).join('')}</select><div class="mn-reminder-custom" hidden><label for="mn-reminder-date">Дата напоминания</label><div class="mn-date-fields"><input class="mn-input" type="date" min="1000-01-01" max="9999-12-31" id="mn-reminder-date" name="reminderDate" value="${escape(reminder.date)}">${timeInput('reminderTime', reminder.time, t('Время напоминания'), getLanguage())}</div></div><p class="mn-reminder-preview" aria-live="polite"></p><p class="mn-reminder-device"></p><button type="button" class="mn-secondary" data-enable-reminders>Включить напоминания на этом устройстве</button></section>${previous ? `<button type="button" class="mn-secondary" data-complete="${escape(id)}" ${type === 'task' ? '' : 'hidden'}>${entry.checked ? t('Вернуть в активные') : t('Выполнить задачу')}</button>` : ''}${previous ? ui`<button type="button" class="mn-delete" data-delete="${escape(id)}">Удалить запись</button>` : ''}`;
         scheduleExpanded = Boolean(entry?.date || draft?.date || reminder.mode !== 'none');
         arrangeEditor();
         scrollToY(0);
@@ -642,6 +656,8 @@ export function createMobileNotebook({ root, todos, notes, persist, logout, reau
             const restore = document.createElement('button'); restore.type = 'button'; restore.className = 'mn-secondary'; restore.dataset.restoreSaved = ''; restore.textContent = t('Вернуть сохранённую запись'); draftNotice.after(restore);
         }
         savedEditorFingerprint = draft ? null : JSON.stringify(fields());
+        openedFingerprint = savedEditorFingerprint;
+        main.querySelector('[data-save]').hidden = !draft;
         // A touch opening the form should not also summon the keyboard or scroll past the type switch.
         if (!id && !draft && editorMedia?.matches && !window.matchMedia('(pointer: coarse)').matches) {
             main.querySelector('#mn-text').focus({ preventScroll: true });
@@ -839,7 +855,8 @@ export function createMobileNotebook({ root, todos, notes, persist, logout, reau
     }
     function parseSuggestion() {
         const text = main.querySelector('[name="text"]').value;
-        if (deadlineAnchor?.text !== text || Number.isNaN(new Date(deadlineAnchor?.at).getTime())) deadlineAnchor = { text, at: new Date().toISOString() };
+        if (openedAnchor?.text === text) deadlineAnchor = openedAnchor;
+        else if (deadlineAnchor?.text !== text || Number.isNaN(new Date(deadlineAnchor?.at).getTime())) deadlineAnchor = { text, at: new Date().toISOString() };
         const choices = suggestDeadlineChoices(text, new Date(deadlineAnchor.at));
         const value = choices.length ? { ...choices[0], alternatives: choices } : null;
         if (value) {
@@ -905,16 +922,17 @@ export function createMobileNotebook({ root, todos, notes, persist, logout, reau
             return false;
         });
     }
-    function closeAfterWrite(saved) {
+    function closeAfterWrite(saved, afterClose) {
+        const finish = () => { finishEditor(saved); afterClose?.(); };
         const write = checkpoint(account);
-        if (!write) { finishEditor(saved); return; }
+        if (!write) { finish(); return; }
         closing = write;
         main.inert = true;
         write.then(ok => {
             if (closing !== write) return;
             main.inert = false;
             closing = null;
-            if (ok) finishEditor(saved);
+            if (ok) finish();
             else say(t('Не удалось сохранить запись на устройстве. Не закрывайте приложение.'));
         });
     }
@@ -965,7 +983,7 @@ export function createMobileNotebook({ root, todos, notes, persist, logout, reau
         if (close) closeAfterWrite(true);
         return true;
     }
-    function back() {
+    function back(afterClose) {
         if (closing) return;
         const value = fields();
         const draftOnly = !editingId || !value.text.trim() || invalidDateInput() || incompleteReminder(value);
@@ -973,9 +991,13 @@ export function createMobileNotebook({ root, todos, notes, persist, logout, reau
             stashDraft();
             if (!draftSafe) return;
         } else if (!commit(false)) return;
-        closeAfterWrite(!draftOnly);
+        closeAfterWrite(!draftOnly && edited(value), afterClose);
     }
-    function changed() { stashDraft(); if (editingId) commit(false); }
+    function changed() {
+        main.querySelector('[data-save]').hidden = !edited(fields());
+        stashDraft();
+        if (editingId) commit(false);
+    }
     main.addEventListener('toggle', event => {
         const group = event.target;
         if (!group.isConnected || !group.dataset.settingsGroup) return;
@@ -1177,7 +1199,11 @@ export function createMobileNotebook({ root, todos, notes, persist, logout, reau
         else if (button.hasAttribute('data-delete-account')) { deletionError = ''; view = 'delete-account'; render(); }
         else if (button.hasAttribute('data-cancel-account-deletion')) { view = 'settings'; deletionError = ''; render(); }
         else if (button.hasAttribute('data-confirm-account-deletion')) { confirmAccountDeletion(); }
-        else if (button.hasAttribute('data-reauthenticate')) { if (editor) { back(); if (editor) return; } reauthError = ''; reauthMessage = ''; view = 'reauthenticate'; render(); }
+        else if (button.hasAttribute('data-reauthenticate')) {
+            const showLogin = () => { reauthError = ''; reauthMessage = ''; view = 'reauthenticate'; render(); };
+            if (editor) back(showLogin);
+            else showLogin();
+        }
         else if (button.hasAttribute('data-reauth-google')) runReauthenticationAction(reauthenticateGoogle, t('Завершите вход в окне Google. Если закрыли его, можно попробовать снова.'));
         else if (button.hasAttribute('data-reauth-recovery')) runReauthenticationAction(recoverPassword, '', true);
         else if (button.hasAttribute('data-reset-eye')) { toggleResetEye(button,main,t); }

@@ -140,7 +140,8 @@ const server = http.createServer((req, res) => {
     await page.locator(`[data-open="${stored.id}"]`).click();
     assert.equal(await page.locator('[data-clock="time"] [data-clock-part="period"]').inputValue(), 'PM');
     assert.equal(await page.locator('[data-clock="reminderTime"] [data-clock-part="period"]').inputValue(), 'AM');
-    await page.locator('[data-save]').click();
+    assert.equal(await page.locator('[data-save]').isVisible(), false);
+    await page.locator('[data-back]').click();
    }
    const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
    assert.equal(overflow, false, 'no horizontal scrolling at ' + width);

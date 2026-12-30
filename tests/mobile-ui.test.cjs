@@ -584,13 +584,13 @@ test('stage1: undo deletion retains unfinished details together with the origina
 });
 
 test('stage1: reverting to saved text removes the empty draft without a redundant sync', async t => {
- const prefs = ['todo-personal:preferences:' + id, JSON.stringify({ smartDates: false })];
- const { w, d, click, input, disk, key } = await editFixture(t, [prefs]);
+ const { w, d, click, input, disk, key } = await editFixture(t);
  click('[data-open="a"]');
  input('#mn-text', '');
  assert.ok(w.localStorage.getItem(key));
  input('#mn-text', 'Alpha overdue');
- click('[data-save]');
+ assert.ok(d.querySelector('[data-save]').hidden);
+ click('[data-back]');
  assert.equal(w.localStorage.getItem(key), null);
  assert.equal(disk().dirty, false);
  click('[data-open="a"]');
@@ -787,7 +787,7 @@ test('draft recovery is visible after restart, discard is reversible and storage
   assert.equal(dom.window.localStorage.getItem(draftKey), null);
   assert.equal(d.querySelector('[data-continue-draft]'), null);
   assert.ok(JSON.parse(dom.window.localStorage.getItem(cacheKey)).state.notes.some(n => n.title === draft.text));
-  d.querySelector('[data-view="settings"]').click(); assert.match(d.querySelector('.mn-main').textContent, /версия 0\.5\.3/);
+  d.querySelector('[data-view="settings"]').click(); assert.match(d.querySelector('.mn-main').textContent, /версия 0\.5\.4/);
  } finally { dom.window.close(); }
 });
 test('notification permissions are shown only after choosing a reminder and return when needed', async () => {
@@ -1195,7 +1195,7 @@ test('public documents are grouped in settings and privacy is available before l
   const links = [...d.querySelectorAll('.mn-about-links a')];
   assert.deepEqual(links.map(a => new URL(a.href).pathname), ['/privacy.html', '/support.html', '/delete-account.html']);
   assert.ok(links.every(a => a.target === '_blank' && a.rel.includes('noopener')));
-  assert.equal(d.querySelector('.mn-version').textContent, 'TO-DO Personal · версия 0.5.3');
+  assert.equal(d.querySelector('.mn-version').textContent, 'TO-DO Personal · версия 0.5.4');
  } finally { dom.window.close(); }
 });
 
@@ -1239,7 +1239,10 @@ test('success messages expire after three seconds without removing the saved ent
  try {
   await ready(dom); const d = dom.window.document, realTimer = dom.window.setTimeout; let expiry;
   dom.window.setTimeout = (fn, ms, ...args) => { if (ms === 3000) expiry = fn; return realTimer(fn, ms, ...args); };
-  d.querySelector('[data-view="all"]').click(); d.querySelector('[data-open="a"]').click(); d.querySelector('[data-save]').click();
+  d.querySelector('[data-view="all"]').click(); d.querySelector('.mn-add').click();
+  const field = d.querySelector('#mn-text'); field.value = 'Новое дело';
+  field.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  d.querySelector('[data-save]').click();
   assert.match(d.querySelector('.mn-message').textContent, /Запись сохранена/); assert.equal(typeof expiry, 'function');
   expiry(); assert.equal(d.querySelector('.mn-message').textContent, ''); assert.ok(d.querySelector('[data-open="a"]'));
  } finally { dom.window.close(); }
@@ -1476,6 +1479,7 @@ test('reauthentication succeeds with pending edits even while ordinary logout re
  const session=JSON.parse(f.seed.find(([key])=>key==='sb-ihvwqqvndmwtislvgamd-auth-token')[1]);
  const fetcher=async(url,options={})=>{
   const address=String(url?.url||url);
+  if(address.includes('grant_type=refresh_token'))return Response.json({error_code:'refresh_token_not_found',msg:'Expired session'},{status:400});
   if(address.includes('/auth/v1/token')){authorized=true;return new Response(JSON.stringify({...session,user:session.user}),{status:200,headers:{'Content-Type':'application/json'}});}
   if(address.includes('/auth/v1/user'))return new Response(JSON.stringify(session.user),{status:200,headers:{'Content-Type':'application/json'}});
   if(address.includes('/rest/v1/notebooks')){
@@ -2013,4 +2017,84 @@ test('password reset return cannot replace an open Android account or its draft'
  const f=nativeHarness(fixture.seed,async(url)=>{const address=String(url?.url||url);if(address.includes('/auth/v1/token'))exchanges++;throw new TypeError('offline');});
  try{f.start();await ready(f.dom);const d=f.w.document;d.querySelector('[data-view="all"]').click();d.querySelector('.mn-add').click();const input=d.querySelector('#mn-text');input.value='Unfinished draft';input.dispatchEvent(new f.w.Event('input',{bubbles:true}));const before=f.w.localStorage.getItem('sb-ihvwqqvndmwtislvgamd-auth-token');f.listeners['App:appUrlOpen']({url:'todopersonal://auth-callback?return=sign-in'});await wait();assert.equal(d.querySelector('#mn-text'),input);assert.equal(input.value,'Unfinished draft');assert.equal(d.querySelector('#todo-app').hidden,false);assert.equal(f.w.localStorage.getItem('sb-ihvwqqvndmwtislvgamd-auth-token'),before);assert.equal(exchanges,0);
  }finally{f.w.close();}
+});
+
+test('Save follows edits since open, independently of autosave and the deadline parser', async t => {
+ const { d, click, input, disk } = await editFixture(t);
+ const hidden = () => d.querySelector('[data-save]').hidden;
+ click('[data-view="all"]');
+ for (const entry of ['a', 'n']) {
+  const selector = '[data-open="' + entry + '"]';
+  click(selector);
+  assert.ok(hidden());
+  d.querySelector('#mn-text').focus();
+  click('[data-editor-schedule]');
+  assert.ok(hidden());
+  const text = d.querySelector('#mn-text').value;
+  input('#mn-text', text + ' завтра');
+  assert.equal(hidden(), false);
+  input('#mn-text', text);
+  assert.ok(hidden());
+  click('[name="pinned"]');
+  assert.equal(hidden(), false);
+  click('[name="pinned"]');
+  assert.ok(hidden());
+  input('#mn-details', 'Изменённые подробности');
+  assert.equal(hidden(), false);
+  click('[data-save]');
+  click(selector);
+  assert.ok(hidden());
+  assert.equal(d.querySelector('#mn-details').value, 'Изменённые подробности');
+  click('[data-back]');
+  assert.equal(d.querySelector('.mn-message').textContent, '');
+ }
+ assert.equal(disk().state.todos.home[0].details, 'Изменённые подробности');
+ click('.mn-add');
+ assert.ok(hidden());
+ input('#mn-text', 'Черновик');
+ click('[data-back]');
+ click('[data-continue-draft]');
+ assert.equal(hidden(), false);
+});
+
+test('a rejected upload silently refreshes the session and retries the same revision once', async t => {
+ const f = listFixture(), session = JSON.parse(f.seed[0][1]);
+ session.user.user_metadata = { todo_personal_language: 'ru' };
+ f.seed[0][1] = JSON.stringify(session);
+ const next = { ...session, access_token: session.access_token + 'new', refresh_token: 'rotated' };
+ const uploads = [], response = (data, status = 200) => Response.json(data, { status });
+ let refreshes = 0;
+ const dom = boot(f.seed, true, async (input, options = {}) => {
+  const url = new URL(String(input?.url || input));
+  if (url.pathname === '/auth/v1/token' && url.searchParams.get('grant_type') === 'refresh_token') {
+   refreshes++;
+   return response(next);
+  }
+  if (url.pathname === '/rest/v1/notebooks' && options.method === 'PATCH') {
+   uploads.push({ token: new Headers(options.headers).get('authorization'), revision: url.searchParams.get('revision'), body: options.body });
+   if (uploads.length === 1) return response({ message: 'expired', code: 'PGRST303' }, 401);
+   return response([{ revision: 1 }]);
+  }
+  if (url.pathname === '/rest/v1/notebooks') return response({ revision: 0 });
+  return response(session.user);
+ });
+ const w = dom.window, d = w.document;
+ t.after(() => w.close());
+ await ready(dom);
+ d.querySelector('[data-open="a"]').click();
+ const field = d.querySelector('#mn-text');
+ field.value = 'Не потерять'; field.dispatchEvent(new w.Event('input', { bubbles: true }));
+ d.querySelector('[data-save]').click();
+ const disk = () => JSON.parse(w.localStorage.getItem(cacheKey));
+ for (let i = 0; i < 40 && disk().dirty; i++) await wait();
+ assert.equal(refreshes, 1);
+ assert.deepEqual(uploads.map(item => item.token), ['Bearer ' + session.access_token, 'Bearer ' + next.access_token]);
+ assert.equal(uploads[0].revision, 'eq.0');
+ assert.equal(uploads[1].revision, 'eq.0');
+ assert.equal(uploads[0].body, uploads[1].body);
+ assert.equal(disk().dirty, false);
+ assert.equal(disk().revision, 1);
+ assert.equal(disk().state.todos.home[0].name, field.value);
+ assert.equal(d.querySelector('.mn-status').dataset.state, 'confirmed');
+ assert.ok(d.querySelector('.mn-sync-notice').hidden);
 });
